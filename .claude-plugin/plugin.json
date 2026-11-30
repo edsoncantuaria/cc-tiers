@@ -236,6 +236,13 @@
       "default": "on",
       "options": ["on", "off"]
     },
+    "code_review": {
+      "type": "string",
+      "title": "Code review",
+      "description": "on (default): once per request, after an approved plan has been executed, the orchestrator, the dispatcher and the tiers skill run the native /code-review skill at medium, only when that skill is listed, and send its findings to cc-tiers:reviewer to confirm. off: the native code review is skipped.",
+      "default": "on",
+      "options": ["on", "off"]
+    },
     "contract_approval": {
       "type": "string",
       "title": "Criteria approval",

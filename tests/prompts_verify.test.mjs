@@ -372,3 +372,55 @@ test('session prompts skip final-gate only when every writer task was low risk a
     }
   }
 })
+
+test('session prompts run the code-review pass once an approved plan is executed and the reviewer has a Code-review mode', () => {
+  for (const file of ['agents/orchestrator.md', 'agents/dispatcher.md', 'skills/tiers/SKILL.md']) {
+    const text = read(file)
+    for (const needle of ['CC_TIERS_CODEREVIEW_BEGIN', 'CC_TIERS_CODEREVIEW_END', 'args `medium`', 'never `--fix`, `--comment`, `max` or `ultra`', 'code-review: no findings', 'code-review: skipped (<reason>)', 'call the Skill tool once per request, when an approved plan has been fully executed', '(approved in `ExitPlanMode`, or the plan written in the conversation when plan mode is unavailable)', 'after the first final-gate pass when final-gate runs, or after the last writer task finishes when final-gate did not run (skipped, or a single writer task)', 'A light path or small path request, and a request that only asks for an answer, never runs it', 'The skill runs in the background: wait for its report (the task notification) before the final report', 'With no target it reviews the branch\'s commits ahead of its upstream plus uncommitted changes', 'When final-gate did not run, this confirmation call is the request\'s first `cc-tiers:reviewer` call under `final-gate`, with the request\'s spec blocks', 'When no approved plan was executed, `code_review` is off, or the skill is not listed, the final report says "code-review: skipped (<reason>)"', 'Never run it after the confirmation review passes, nor after a later final-gate rerun', 'the native skill is not run again', 'the built-in, unprefixed `code-review` skill', 'a plugin skill whose name only contains it, such as `<plugin>:code-review`, is not it', 'A finding on a file no writer task of this request changed goes in the final report as a note, never back to a slug']) {
+      assert.ok(text.includes(needle), `${file} mentions ${needle}`)
+    }
+    assert.ok(!text.includes('after the first final-gate pass of the request only'), `${file} no longer limits the pass to after final-gate`)
+    const finalGate = text.indexOf('When a request had two or more writer tasks, run one more `cc-tiers:reviewer` call')
+    assert.ok(finalGate >= 0 && text.indexOf('When `code_review` is on') > finalGate, `${file} puts the code-review pass after the final-gate paragraph`)
+  }
+  const reviewer = read('agents/reviewer.md')
+  const mode = reviewer.indexOf('## Code-review mode')
+  assert.ok(mode >= 0 && mode < reviewer.indexOf('## Claims mode'), 'reviewer.md has Code-review mode before Claims mode')
+  for (const needle of ['the rule that hardening the spec does not ask for is a `note` does not apply', 'a defect the change makes reachable today is `blocking`', '`scenario:` naming that change', '`observed` starts with `unconfirmed:`', 'a finding can land on a file outside the diff you were given: it is a `note`, never `blocking`, because no writer task of the request can fix it']) {
+    assert.ok(reviewer.includes(needle), `reviewer.md mentions ${needle}`)
+  }
+})
+
+test('writers hold the docblock rule and the reviewers block a comment that breaks a written rule', () => {
+  const sources = 'a `CLAUDE.md` or `AGENTS.md` of the user or the project, at the repo root and in the directories of the changed files, or `.claude/cc-tiers-rubric.md`'
+  for (const file of ['agents/worker.md', 'agents/implementer.md', 'agents/architect.md']) {
+    const text = read(file)
+    for (const needle of [
+      'only for what the code cannot say (a rule, a decision, a non-obvious behaviour, a limit)',
+      'decide whether it adds that; if not, write none',
+      "one line, for a plain comment and a docblock alike, in the language a written rule on comments names; with no such rule, in the language of the file's comments",
+      'the name, the signature or the type',
+      '`@param`, `@return` and `@var` only when they add to the native type',
+      'comment on lines the task does not change',
+      `A written rule on comments (${sources}) wins over this one, the language included, even in a file whose comments are in another language`,
+    ]) {
+      assert.ok(text.includes(needle), `${file} mentions ${needle}`)
+    }
+  }
+  const paragraphs = []
+  for (const file of ['agents/reviewer.md', 'agents/checker.md']) {
+    const text = read(file)
+    for (const needle of [
+      `breaks a written rule on comments (${sources})`,
+      'the rule quoted with its file',
+      'one in a language other than the one such a rule names is this same finding',
+      "When the diff adds comments, read the project's `CLAUDE.md` and `AGENTS.md` at the repo root, and in the directories of the changed files, before you pass",
+      'comment noise that no written rule covers',
+    ]) {
+      assert.ok(text.includes(needle), `${file} mentions ${needle}`)
+    }
+    assert.ok(!text.includes('style, comment noise, naming taste'), `${file} no longer lists bare comment noise as a note`)
+    paragraphs.push(text.split('\n').find(line => line.startsWith('`category`: correctness')))
+  }
+  assert.equal(paragraphs[0], paragraphs[1], 'reviewer.md and checker.md hold the same blocking-cases paragraph')
+})

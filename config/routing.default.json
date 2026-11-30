@@ -19,6 +19,7 @@
   "verifyBudget": 600,
   "reviewEvidence": true,
   "adaptiveReview": true,
+  "codeReview": true,
   "profile": "balanced",
   "memory": true,
   "telemetry": "on",
