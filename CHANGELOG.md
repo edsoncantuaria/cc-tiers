@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.12 - 2026-11-30
 
 ### Changed
 
@@ -8,7 +8,13 @@
 - The hook strips the CODEREVIEW block before it reads headers, risk, spec and research, so a spec or research marker quoted inside a finding is ignored.
 - The three writers (worker, implementer, architect) follow the same concrete rule on comments and docblocks: only on the code they write or change, and only for what the code cannot say (a rule, a decision, a non-obvious behaviour, a limit); decide first whether a docblock adds that; one line; never restate the name, the signature or the type; `@param`, `@return` and `@var` only when they add to the native type; never rewrite a comment on lines the task does not change. A written rule on comments, from the places listed in the next bullet, wins. The reviewer and the checker block (`scope`, `trace`) a comment or docblock the diff adds or changes that breaks such a written rule, quoting it with its file, and read the project's `CLAUDE.md` and `AGENTS.md` at the repo root and in the directories of the changed files when the diff adds comments; comment noise that no written rule covers stays a `note`.
 - The language of a comment or docblock a writer adds is the one a written rule on comments names, even in a file whose comments are in another language; with no such rule, the language of the file's comments. "One line" applies to a plain comment and a docblock alike. The writers and the reviewer read the same rule sources: a `CLAUDE.md` or `AGENTS.md` of the user or the project (at the repo root and in the directories of the changed files) and `.claude/cc-tiers-rubric.md`. The reviewer and the checker block (`scope`, `trace`) a comment or docblock in a language other than the one such a rule names.
-- The reviewer has a Code-review mode: it checks each finding against the diff, a defect the change makes reachable today is `blocking` even when no spec criterion names it, one that waits on another change is a `note` with `scenario:`, one it cannot settle is an `unconfirmed:` note, and a refuted one is named on the reason line.
+- The reviewer has a Code-review mode: it checks each finding against the diff, a defect the change makes reachable today is `blocking` even when no spec criterion names it, one that waits on another change is a `note` with `scenario:`, one it cannot settle is an `unconfirmed:` note, and a refuted one is named on the reason line. A finding on a file outside the diff it was given is a `note`, never `blocking`: with no target the skill reviews the whole branch plus uncommitted work, and no writer task of the request can fix it.
+- Open notes from the code review of this release:
+  - A finding with a line that holds only `CC_TIERS_CONTEXT_BEGIN` or `CC_TIERS_MEMORY_BEGIN` makes `stripInjected` cut the rest of the rewritten reviewer prompt, and a line that holds only `CC_TIERS_CODEREVIEW_END` closes the block early (every delimited block in cc-tiers can be closed this way). Neither happens with the skill's current report, one finding per line with newlines escaped.
+  - A writer prompt that quotes `CC_TIERS_CODEREVIEW_BEGIN` on a line of its own loses its spec and is refused, as a quoted research marker already was.
+  - `specText` and `specCriteria` read only the first spec block, so a `final-gate` call that carries several keeps only the first task's criteria as its contract.
+  - The dispatcher has no plan-approval step of its own, so under it the pass runs only when the user turns plan mode on.
+- Why: the cc-tiers reviews judge the spec, while the native `/code-review` hunts for bugs across the whole change; run live on this release, it found defects that the spec-anchored reviews had passed. Docblocks were the most frequent noise in the writers' diffs, and they came in the file's language instead of the one the user's rule names.
 
 ## 0.13.11 - 2026-11-23
 
