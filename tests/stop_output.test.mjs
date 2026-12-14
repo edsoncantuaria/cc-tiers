@@ -169,3 +169,13 @@ test('the three session prompts say the same about what to quote: the completion
   assert.deepEqual(paragraphs[1], paragraphs[0])
   assert.deepEqual(paragraphs[2], paragraphs[0])
 })
+
+test('a note the Stop repeats enters the queue once until it is delivered', () => {
+  const state = tiers.emptyState('s')
+  for (let i = 0; i < 20; i += 1) tiers.queueNote(state, 'cc-tiers gate: list-a waits: a review is still running')
+  assert.equal(state.notes.length, 1)
+  assert.ok(!state.notesDropped, 'nothing was dropped')
+  tiers.takePending(state)
+  tiers.queueNote(state, 'cc-tiers gate: list-a waits: a review is still running')
+  assert.equal(state.notes.length, 1, 'delivered, the same note may be queued again')
+})

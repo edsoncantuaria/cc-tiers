@@ -4500,6 +4500,8 @@ export function queueMessage(state, message) {
 
 /** O texto que só informa vai ao modelo na próxima mensagem do usuário, sem bloquear o Stop; o que passa do limite é contado para o resumo avisar. */
 export function queueNote(state, text) {
+  // A nota que o Stop repete a cada parada entra uma vez só até ser entregue.
+  if ((state.notes || []).includes(text)) return
   const notes = [...(state.notes || []), text]
   state.notesDropped = (Number(state.notesDropped) || 0) + Math.max(0, notes.length - MAX_PENDING)
   state.notes = notes.slice(-MAX_PENDING)
