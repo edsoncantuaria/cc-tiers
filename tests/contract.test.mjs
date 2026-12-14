@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -6,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const contract = await import(pathToFileURL(path.join(ROOT, 'hooks', 'contract.mjs')).href)
 const verify = await import(pathToFileURL(path.join(ROOT, 'hooks', 'verify.mjs')).href)
+const tiers = await import(pathToFileURL(path.join(ROOT, 'hooks', 'cc_tiers.mjs')).href)
+const DEFAULTS = JSON.parse(readFileSync(path.join(ROOT, 'config', 'routing.default.json'), 'utf8'))
 
 const SPEC = `Criteria:
 - Parser returns the criteria (request)
@@ -165,6 +170,112 @@ test('evaluateCriteria: a verified command that adds arguments does not evidence
   const verified = ['npm test -- --grep nothing-matches', 'node --test tests/a.test.mjs']
   const out = contract.evaluateCriteria(parsed, { verified })
   assert.deepEqual(out.map((c) => [c.state, c.evidenced]), [['pending', false], ['pending', false]])
+})
+
+const SCRIPT = 'node --test tests/*.test.mjs'
+const SCRIPTS = { '': { test: SCRIPT, lint: 'eslint .', 'lint:js': 'eslint src', chain: 'npm run lint && npm test', spaced: 'node  --test   tests/' } }
+const evidencedBy = (spec, verified, scripts = SCRIPTS, more = {}) => {
+  const out = contract.evaluateCriteria(contract.parseContract(spec), { verified, scripts, ...more })[0]
+  return [out.state, out.evidenced]
+}
+
+test('evaluateCriteria: a check that is the exact text of a package.json script is evidenced by npm test, npm run <script> or npm run-script <script>', () => {
+  const spec = `Checks:\n- \`${SCRIPT}\` passes (repo: package.json)`
+  for (const npm of ['npm test', 'npm run test', 'npm run-script test']) assert.deepEqual(evidencedBy(spec, [npm]), ['pass', true], npm)
+  const out = contract.evaluateCriteria(contract.parseContract(spec), { verified: ['npm run test'], scripts: SCRIPTS })[0]
+  assert.equal(out.evidence, 'npm run test', 'the evidence is the command the gate verified')
+  assert.deepEqual(evidencedBy('Checks:\n- `eslint src` passes', ['npm run lint:js']), ['pass', true], 'a script that is not test, with a colon in its name')
+  assert.deepEqual(evidencedBy('Checks:\n- `node --test tests/` passes', ['npm run-script spaced']), ['pass', true], 'the script text is compared after whitespace normalization')
+})
+
+test('evaluateCriteria: a check of npm test, npm run <script> or npm run-script <script> is evidenced by the verified text of that script', () => {
+  for (const npm of ['npm test', 'npm run test', 'npm run-script test']) assert.deepEqual(evidencedBy(`Checks:\n- \`${npm}\` passes`, [SCRIPT]), ['pass', true], npm)
+  assert.deepEqual(evidencedBy('Checks:\n- `npm run lint` passes', ['eslint .']), ['pass', true])
+  assert.deepEqual(evidencedBy('Checks:\n- `npm run-script lint:js` passes', ['eslint src']), ['pass', true])
+})
+
+test('evaluateCriteria: the equivalence needs the script text to match and the npm form to name that script', () => {
+  const spec = `Checks:\n- \`${SCRIPT}\` passes`
+  assert.deepEqual(evidencedBy(spec, ['npm run lint']), ['pending', false], 'another script')
+  assert.deepEqual(evidencedBy(spec, ['npm run build']), ['pending', false], 'a script that is not there')
+  assert.deepEqual(evidencedBy(spec, ['npm test -- --grep x']), ['pending', false], 'extra arguments')
+  assert.deepEqual(evidencedBy(spec, ['npm run test --silent']), ['pending', false], 'an npm flag')
+  assert.deepEqual(evidencedBy(spec, ['npm t']), ['pending', false], 'an alias the spec does not list')
+  assert.deepEqual(evidencedBy('Checks:\n- `node --test tests/a.test.mjs` passes', ['npm test']), ['pending', false], 'a script with a different text')
+  assert.deepEqual(evidencedBy('Checks:\n- `npm run lint` passes', [SCRIPT]), ['pending', false], 'the reverse with another script')
+  assert.deepEqual(evidencedBy(spec, ['npm test'], {}), ['pending', false], 'no package.json')
+  assert.deepEqual(evidencedBy(spec, ['npm test'], { '': {} }), ['pending', false], 'a package.json with no scripts')
+  assert.deepEqual(evidencedBy(spec, ['npm test'], { '': { test: ['a', 'b'] } }), ['pending', false], 'a script that is not a string')
+  assert.deepEqual(evidencedBy(spec, ['npm test'], undefined, { scripts: undefined }), ['pending', false], 'scripts left out of the evidence')
+})
+
+test('evaluateCriteria: a script that chains commands is equivalent only to its whole text', () => {
+  const chain = SCRIPTS[''].chain
+  assert.deepEqual(evidencedBy(`Checks:\n- \`${chain}\` passes`, ['npm run chain']), ['pass', true])
+  assert.deepEqual(evidencedBy('Checks:\n- `npm run chain` passes', [chain]), ['pass', true])
+  for (const part of ['npm run lint', 'npm test']) {
+    assert.deepEqual(evidencedBy(`Checks:\n- \`${part}\` passes`, ['npm run chain']), ['pending', false], `${part} is a part of the chain`)
+    assert.deepEqual(evidencedBy('Checks:\n- `npm run chain` passes', [part]), ['pending', false], `the chain is not ${part}`)
+  }
+  assert.deepEqual(evidencedBy('Checks:\n- `eslint .` passes', ['npm run lint && npm test']), ['pending', false], 'a part is not the verified chain')
+})
+
+test('evaluateCriteria: only npm test, npm run <name> and npm run-script <name> take part in the equivalence, so no script is found by an empty name', () => {
+  const nameless = { '': { '': SCRIPT } }
+  const spec = `Checks:\n- \`${SCRIPT}\` passes`
+  const out = contract.evaluateCriteria(contract.parseContract(spec), { verified: ['node --test tests/ok.test.mjs'], scripts: nameless })[0]
+  assert.deepEqual([out.state, out.evidenced], ['pending', false], 'a verified command that is not npm')
+  const reverse = contract.evaluateCriteria(contract.parseContract('Checks:\n- `node --test tests/ok.test.mjs` passes'), { verified: [SCRIPT], scripts: nameless })[0]
+  assert.deepEqual([reverse.state, reverse.evidenced], ['pending', false], 'a criterion that is not npm')
+  for (const bare of ['npm run', 'npm run ', 'npm run-script', 'npm']) {
+    assert.deepEqual(evidencedBy(spec, [bare], nameless), ['pending', false], `a bare ${JSON.stringify(bare)}`)
+    assert.deepEqual(evidencedBy(`Checks:\n- \`${bare.trim()}\` passes`, [SCRIPT], nameless), ['pending', false], `a bare ${JSON.stringify(bare)} as the criterion`)
+  }
+  assert.deepEqual(evidencedBy('Checks:\n- `pytest -q` passes', ['npm run'], { '': { '': 'pytest -q' } }), ['pending', false], 'a script with an empty name and a bare npm run')
+})
+
+test('evaluateCriteria: scripts and dirs are own properties, so nothing is found through the prototype and a dir named __proto__ works', () => {
+  const spec = `Checks:\n- \`${SCRIPT}\` passes`
+  assert.deepEqual(evidencedBy(spec, ['npm test'], { '': Object.create({ test: SCRIPT }) }), ['pending', false], 'a script that the scripts object inherits')
+  assert.deepEqual(evidencedBy(spec, ['cd sub && npm test'], Object.create({ sub: { test: SCRIPT } })), ['pending', false], 'a dir that the scripts map inherits')
+  for (const name of ['__proto__', 'constructor', 'toString']) assert.deepEqual(evidencedBy(spec, [`npm run ${name}`], { '': {} }), ['pending', false], name)
+  const named = JSON.parse(`{"__proto__": {"test": ${JSON.stringify(SCRIPT)}}, "constructor": {"test": ${JSON.stringify(SCRIPT)}}}`)
+  assert.deepEqual(evidencedBy(spec, ['cd __proto__ && npm test'], named), ['pass', true], 'a dir named __proto__ is a key of its own')
+  assert.deepEqual(evidencedBy(spec, ['cd constructor && npm test'], named), ['pass', true])
+  assert.deepEqual(evidencedBy('Checks:\n- `eslint .` passes', ['npm run __proto__'], { '': JSON.parse('{"__proto__": "eslint ."}') }), ['pass', true], 'a script named __proto__ is a key of its own')
+})
+
+test('evaluateCriteria: the equivalence reads the scripts of the dir the gate ran the line in, and the cd rule of sameCommand holds on both sides', () => {
+  const scripts = { sub: { test: SCRIPT }, '': { test: 'node --test other/' } }
+  const spec = `Checks:\n- \`${SCRIPT}\` passes`
+  assert.deepEqual(evidencedBy(spec, ['cd sub && npm test'], scripts), ['pass', true], 'a criterion without a cd is credited behind a cd')
+  assert.deepEqual(evidencedBy(spec, ['cd ./sub/ && npm run test'], scripts), ['pass', true], 'the dir is normalized as sameCommand does')
+  assert.deepEqual(evidencedBy(`Checks:\n- \`cd sub && ${SCRIPT}\` passes`, ['cd sub && npm test'], scripts), ['pass', true], 'the same dir on both sides')
+  assert.deepEqual(evidencedBy(`Checks:\n- \`cd other && ${SCRIPT}\` passes`, ['cd sub && npm test'], scripts), ['pending', false], 'a criterion with another cd')
+  assert.deepEqual(evidencedBy(`Checks:\n- \`cd sub && ${SCRIPT}\` passes`, ['npm test'], scripts), ['pending', false], 'a criterion with a cd needs the line to have it')
+  assert.deepEqual(evidencedBy(spec, ['npm test'], scripts), ['pending', false], 'the project dir script is another text')
+  assert.deepEqual(evidencedBy(spec, ['cd other && npm test'], scripts), ['pending', false], 'a dir the gate read no package.json in')
+  assert.deepEqual(evidencedBy('Checks:\n- `cd sub && npm test` passes', [`cd sub && ${SCRIPT}`], scripts), ['pass', true], 'the reverse behind the same cd')
+  assert.deepEqual(evidencedBy('Checks:\n- `npm test` passes', [`cd sub && ${SCRIPT}`], scripts), ['pass', true], 'the reverse with a criterion that has no cd')
+  assert.deepEqual(evidencedBy('Checks:\n- `cd other && npm test` passes', [`cd sub && ${SCRIPT}`], scripts), ['pending', false], 'the reverse with another cd')
+})
+
+test('evaluateCriteria: a repro criterion takes the equivalence for its passes-now command and its REPRO line', () => {
+  const parsed = contract.parseContract(`Repro:\n- \`${SCRIPT}\` fails before the fix (request)`)
+  const repro = contract.parseReproLines('CC_TIERS_REPRO: `npm test` - failed before')
+  const out = contract.evaluateCriteria(parsed, { verified: ['npm test'], repro, reviewPassed: true, scripts: SCRIPTS })[0]
+  assert.deepEqual([out.state, out.evidenced], ['pass', true])
+  const exact = contract.evaluateCriteria(parsed, { verified: ['npm test'], repro, reviewPassed: true })[0]
+  assert.deepEqual([exact.state, exact.evidenced], ['pending', false], 'with no scripts the exact comparison stays')
+})
+
+test('evaluateCriteria and checksCommand: a declared pre-existing failure still matches only the exact command', () => {
+  const parsed = contract.parseContract(`Checks:\n- \`${SCRIPT}\` passes`)
+  const reports = [{ id: 'C1', state: 'fail', evidence: 'boom' }]
+  const out = contract.evaluateCriteria(parsed, { reports, preexisting: 'npm test', scripts: SCRIPTS })[0]
+  assert.deepEqual([out.state, out.evidence, out.inherited], ['fail', 'boom', undefined])
+  assert.equal(contract.checksCommand(parsed.criteria[0], 'npm test'), false)
+  assert.equal(contract.checksCommand(parsed.criteria[0], SCRIPT), true)
 })
 
 test('evaluateCriteria: a declared pass is evidenced only with a verified command in the evidence or a passed review', () => {
@@ -679,3 +790,121 @@ test('parseCriterionReports reads the separators, a bullet and backticks, and un
   const bad = 'CC_TIERS_CRITERION: C1 passed it\n- CC_TIERS_CRITERION: C2 na\nCC_TIERS_CRITERION lines are listed above\nCC_TIERS_CRITERION: C3 pass - fine'
   assert.deepEqual(contract.unreadCriterionLines(bad), ['CC_TIERS_CRITERION: C1 passed it', '- CC_TIERS_CRITERION: C2 na'])
 })
+
+const WRITER_SPEC = `CC_TIERS_SPEC_BEGIN\nCriteria:\n- The list is paginated (request)\nChecks:\n- \`${SCRIPT}\` passes (repo: package.json)\nCC_TIERS_SPEC_END`
+const writerPrompt = `CC_TIERS_TASK: paging\nCC_TIERS_TIER: sonnet\nCC_TIERS_ROLE: implementer\nCC_TIERS_RESEARCH: none - local change\n${WRITER_SPEC}\nAdd pagination to src/users.js`
+const writerReport = (verified) =>
+  ['CC_TIERS_TASK: paging', 'CC_TIERS_TIER: sonnet', 'CC_TIERS_ROLE: implementer', `CC_TIERS_VERIFY: ${verified}`, `CC_TIERS_CRITERION: C1 pass - ${verified}`, 'CC_TIERS_CRITERION: C2 pass - the check ran', 'CC_TIERS_STATUS: pass', 'CC_TIERS_REASON: done'].join('\n')
+const passingGate = (verified) => ({ status: 'pass', verified: [verified], flaky: [], unverified: [], failure: null, cached: [] })
+const reportEvent = (role, text, prompt, extra = {}) => ({ kind: 'report', id: `${role}1`, tool_use_id: `${role}1`, session_id: 's', role, prompt, text, error: '', ...extra })
+
+// Risco médio: o modo estrito só dá verified com todo critério obrigatório provado.
+function startWriter(policy, prompt = writerPrompt) {
+  const routing = tiers.mergeRouting(DEFAULTS, null, { review_policy: policy })
+  const state = tiers.emptyState('s')
+  assert.equal(tiers.checkDelegation(state, { subagent_type: 'cc-tiers:implementer', prompt }, routing, {}).deny, '')
+  state.log.paging.risk = 'medium'
+  return { routing, state }
+}
+
+async function inProject(files, run) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-equivalent-'))
+  try {
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true })
+      await writeFile(path.join(dir, file), typeof text === 'string' ? text : JSON.stringify(text))
+    }
+    return await run(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+// O projectDir do evento é o diretório onde o gate rodou, como o hook Stop entrega.
+const finishWriter = (files, verified) =>
+  inProject(files, (dir) => {
+    const { routing, state } = startWriter('never')
+    return tiers.applyEvent(state, reportEvent('implementer', writerReport(verified), writerPrompt, { gate: passingGate(verified), projectDir: dir }), routing)
+  })
+
+test('applyEvent: a writer that ran npm test proves a check that is the text of scripts.test, and the completion is not partial for it', async () => {
+  for (const npm of ['npm test', 'npm run test', 'npm run-script test']) {
+    const done = await finishWriter({ 'package.json': { scripts: { test: SCRIPT } } }, npm)
+    assert.equal(done.meta.outcome, 'pass')
+    assert.equal(done.meta.completion.status, 'verified', npm)
+    assert.doesNotMatch(done.message, /passed only as declared/)
+    assert.match(done.message, /Criteria with evidence: 2\/2/)
+  }
+})
+
+test('applyEvent: a project without that script text keeps the exact comparison and the criterion stays declared', async () => {
+  for (const manifest of [undefined, { name: 'x' }, { scripts: { test: 'node --test tests/a.test.mjs' } }, { scripts: { build: SCRIPT } }]) {
+    const done = await finishWriter(manifest ? { 'package.json': manifest } : {}, 'npm test')
+    assert.equal(done.meta.outcome, 'pass')
+    assert.equal(done.meta.completion.status, 'partial', JSON.stringify(manifest))
+    assert.match(done.message, /criterion C2 passed only as declared/)
+  }
+})
+
+test('applyEvent: an unreadable package.json is no error and keeps the exact comparison', async () => {
+  for (const manifest of ['{ not json', '[]', '"text"', '{"scripts":"node --test"}', JSON.stringify({ scripts: [SCRIPT] })]) {
+    const done = await finishWriter({ 'package.json': manifest }, 'npm test')
+    assert.equal(done.meta.outcome, 'pass', manifest)
+    assert.equal(done.meta.completion.status, 'partial', manifest)
+    assert.match(done.message, /criterion C2 passed only as declared/)
+  }
+  const exact = await finishWriter({ 'package.json': '{ not json' }, SCRIPT)
+  assert.equal(exact.meta.completion.status, 'verified', 'the script text itself is still the exact command')
+})
+
+test('applyEvent: the scripts come from the dir of the line the gate ran, which is the project or its cd dir', async () => {
+  const files = { 'package.json': { scripts: { test: 'node --test other/' } }, 'sub/package.json': { scripts: { test: SCRIPT } } }
+  assert.equal((await finishWriter(files, 'cd sub && npm test')).meta.completion.status, 'verified')
+  assert.equal((await finishWriter(files, 'npm test')).meta.completion.status, 'partial', 'the project dir holds another script text')
+})
+
+test('applyEvent: a dir named __proto__ keeps its scripts through the state file', () =>
+  inProject({ '__proto__/package.json': { scripts: { test: SCRIPT } }, 'package.json': { scripts: { test: 'node --test other/' } } }, (dir) => {
+    const { routing, state } = startWriter('always')
+    const verified = 'cd __proto__ && npm test'
+    const written = tiers.applyEvent(state, reportEvent('implementer', writerReport(verified), writerPrompt, { gate: passingGate(verified), projectDir: dir }), routing)
+    assert.equal(written.meta.outcome, 'review')
+    assert.deepEqual(Object.keys(state.evidence.paging.scripts), ['__proto__'])
+    const file = path.join(dir, 'state.json')
+    tiers.saveState(file, state)
+    const reloaded = tiers.loadState(file, 's')
+    assert.deepEqual(Object.keys(reloaded.evidence.paging.scripts), ['__proto__'])
+    tiers.releaseIdleWriters(reloaded)
+    const prompt = `CC_TIERS_TASK: paging\nCC_TIERS_TIER: sonnet\nCC_TIERS_ROLE: reviewer\n${WRITER_SPEC}\ndiff --git a/src/users.js`
+    assert.equal(tiers.checkDelegation(reloaded, { subagent_type: 'cc-tiers:reviewer', prompt }, routing, {}).deny, '')
+    const text = ['CC_TIERS_TASK: paging', 'CC_TIERS_TIER: opus', 'CC_TIERS_ROLE: reviewer', 'CC_TIERS_REVIEW: pass', 'CC_TIERS_STATUS: pass', 'CC_TIERS_REASON: done'].join('\n')
+    const reviewed = tiers.applyEvent(reloaded, reportEvent('reviewer', text, prompt), routing)
+    assert.equal(reviewed.meta.completion.status, 'verified')
+  }))
+
+test('applyEvent: a review that finishes the task still sees the scripts read when the writer passed', () =>
+  inProject({ 'package.json': { scripts: { test: SCRIPT } } }, (dir) => {
+    const { routing, state } = startWriter('always')
+    const written = tiers.applyEvent(state, reportEvent('implementer', writerReport('npm test'), writerPrompt, { gate: passingGate('npm test'), projectDir: dir }), routing)
+    assert.equal(written.meta.outcome, 'review')
+    tiers.releaseIdleWriters(state)
+    const prompt = `CC_TIERS_TASK: paging\nCC_TIERS_TIER: sonnet\nCC_TIERS_ROLE: reviewer\n${WRITER_SPEC}\ndiff --git a/src/users.js`
+    assert.equal(tiers.checkDelegation(state, { subagent_type: 'cc-tiers:reviewer', prompt }, routing, {}).deny, '')
+    const text = ['CC_TIERS_TASK: paging', 'CC_TIERS_TIER: opus', 'CC_TIERS_ROLE: reviewer', 'CC_TIERS_REVIEW: pass', 'CC_TIERS_STATUS: pass', 'CC_TIERS_REASON: done'].join('\n')
+    const reviewed = tiers.applyEvent(state, reportEvent('reviewer', text, prompt), routing)
+    assert.equal(reviewed.meta.outcome, 'pass')
+    assert.equal(reviewed.meta.completion.status, 'verified')
+    assert.doesNotMatch(reviewed.message, /passed only as declared/)
+  }))
+
+test('prepareReport: the real gate that ran the text of a script proves a check of npm test', () =>
+  inProject({ 'tests/ok.test.mjs': "import { test } from 'node:test'\ntest('ok', () => {})\n", 'package.json': { scripts: { test: 'node --test tests/ok.test.mjs' } } }, (dir) => {
+    const prompt = writerPrompt.replace(SCRIPT, 'npm test')
+    const { routing, state } = startWriter('never', prompt)
+    const text = writerReport('node --test tests/ok.test.mjs')
+    const prepared = tiers.prepareReport({ routing, ccCost: false, projectDir: dir, dataDir: '' }, reportEvent('implementer', text, prompt))
+    assert.equal(prepared.gate.status, 'pass', JSON.stringify(prepared.gate))
+    const done = tiers.applyEvent(state, prepared, routing)
+    assert.equal(done.meta.completion.status, 'verified')
+    assert.doesNotMatch(done.message, /passed only as declared/)
+  }))

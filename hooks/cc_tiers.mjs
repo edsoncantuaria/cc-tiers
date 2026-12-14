@@ -24,11 +24,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TIERS, dollars, extractFiles, slug, writeAtomic } from './base.mjs'
 import { BUDGET_OVERRIDE_RE, budgetMessage, budgetStatus, parseTaskBudget } from './budget.mjs'
-import { checksCommand, completion, evaluateCriteria, oneSpacing, parseContract, parseCriterionReports, parseReproLines, plural, unreadCriterionLines, weakenedCriteria } from './contract.mjs'
+import { checksCommand, completion, evaluateCriteria, oneSpacing, parseContract, parseCriterionReports, parseReproLines, plural, splitCd, unreadCriterionLines, weakenedCriteria } from './contract.mjs'
 import { declaresPackage, diagnoseFailure, failureResearchLines, missingPackage, nextAction } from './diagnose.mjs'
 import { MEMORY_BEGIN, MEMORY_END, MEMORY_IGNORE, addRecord, formatRecall, loadMemory, memoryPath, parseReferences, recall, sanitize, saveMemory } from './memory.mjs'
 import { checkParallel, declaredFiles, overlaps, pruneActive, registerActive, releaseActive } from './parallel.mjs'
-import { availableChecks, parseProfile, profileSettings, reviewRequired, selectChecks } from './policy.mjs'
+import { availableChecks, parseProfile, profileSettings, readScripts, reviewRequired, selectChecks } from './policy.mjs'
 import { readHookErrors, recordHookError, taskOf } from './integrity.mjs'
 import { clip } from './redact.mjs'
 import { KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, riskRank, testsAvailableIn } from './risk.mjs'
@@ -1607,7 +1607,7 @@ export function applyEvent(state, event, routing) {
     gateReason = `the report says pass but criteria ${failedCriteria.map((item) => item.id).join(', ')} failed`
   }
   const covered = status === 'pass' && !REVIEW_ROLES.has(role) && coveredByReview(state, tasks, task, event)
-  if (status === 'pass' && !REVIEW_ROLES.has(role) && !covered) recordEvidence(state, task, criterionReports, meta.gate || null, { repro })
+  if (status === 'pass' && !REVIEW_ROLES.has(role) && !covered) recordEvidence(state, task, criterionReports, meta.gate || null, { repro, projectDir: event.projectDir })
   if (status === 'pass' && finalGated) recordEvidence(state, task, [], meta.gate)
   const unread = REVIEW_ROLES.has(role) ? [] : unreadCriterionLines(event.text || '')
   if (unread.length) {
@@ -1700,7 +1700,7 @@ export function applyEvent(state, event, routing) {
   // A failure the writer declares the base already had: not counted once per task, and only an Opus review that confirms it lets the task finish.
   if (inherited) {
     tasks[task] = { ...current, tier, failures: current.failures || [], preexisting: preexistingUsed + 1 }
-    recordEvidence(state, task, criterionReports, meta.gate, { preexisting: { command: declared.command, evidence: declared.evidence }, repro })
+    recordEvidence(state, task, criterionReports, meta.gate, { preexisting: { command: declared.command, evidence: declared.evidence }, repro, projectDir: event.projectDir })
     meta.outcome = 'review'
     meta.floor = reviewFloor(state, task, routing, flagged)
     const what = declared.raw === meta.gate.preexisting?.raw ? `\`${declared.command}\` failed` : `the writer reports \`${declared.command}\` failing (criteria ${failedCriteria.map((item) => item.id).join(', ')}) and the gate did not run it`
@@ -1899,15 +1899,29 @@ function preexistingAccepted({ declared, gate, failed, used, routing }) {
   return declared.raw === gate.preexisting?.raw || (failed.length > 0 && gate.unverified.some((item) => item.raw === declared.raw))
 }
 
+/** Os scripts do package.json de cada diretório em que o gate rodou uma linha, pela chave do `cd` da linha; sem scripts, o diretório fica de fora. */
+function scriptsOfVerified(projectDir, verified) {
+  // Sem protótipo: um diretório chamado `__proto__` vira chave própria, e o JSON do estado a mantém.
+  const scripts = Object.create(null)
+  for (const dir of new Set(verified.map((line) => splitCd(line).dir))) {
+    const found = readScripts(path.resolve(projectDir, dir))
+    if (Object.keys(found).length) scripts[dir] = found
+  }
+  return scripts
+}
+
 /** What a writer's report and gate proved, kept until the task finishes; preexisting is the failure the writer declared it did not cause, repro how its commands failed before the fix. */
-function recordEvidence(state, task, reports, gate, { preexisting = null, repro = [] } = {}) {
+function recordEvidence(state, task, reports, gate, { preexisting = null, repro = [], projectDir = '' } = {}) {
   state.evidence = state.evidence && typeof state.evidence === 'object' ? state.evidence : {}
+  const verified = gate ? [...gate.verified, ...gate.flaky] : []
+  const scripts = projectDir ? scriptsOfVerified(projectDir, verified) : {}
   state.evidence[task] = {
     reports,
-    verified: gate ? [...gate.verified, ...gate.flaky] : [],
+    verified,
     gate: gate ? { status: gate.status, verified: gate.verified, flaky: gate.flaky, unverified: gate.unverified, cached: gate.cached } : null,
     ...(preexisting ? { preexisting } : {}),
     ...(repro.length ? { repro } : {}),
+    ...(Object.keys(scripts).length ? { scripts } : {}),
   }
 }
 
@@ -1943,7 +1957,7 @@ function adaptiveSkip(state, task, routing, { role, tier, risky, floor }) {
   const evidence = own(state.evidence, task)
   const gate = evidence?.gate
   if (gate?.status !== 'pass' || gate.flaky.length || gate.unverified.length) return false
-  const criteria = evaluateCriteria(own(state.contracts, task), { reports: evidence.reports, verified: evidence.verified, repro: evidence.repro })
+  const criteria = evaluateCriteria(own(state.contracts, task), { reports: evidence.reports, verified: evidence.verified, repro: evidence.repro, scripts: evidence.scripts })
   return criteria.length > 0 && criteria.every((item) => item.state === 'pass' && item.evidenced)
 }
 
@@ -1984,7 +1998,7 @@ function finishTask(state, task, routing, { reviewed, tier, seenUntil }) {
   const contract = own(state.contracts, task) || { criteria: [] }
   const entry = own(state.log, task)
   const risk = entry?.risk || 'medium'
-  const criteria = evaluateCriteria(contract, { reports: evidence.reports || [], verified: evidence.verified || [], repro: evidence.repro || [], reviewPassed: reviewed, preexisting: evidence.preexisting?.command })
+  const criteria = evaluateCriteria(contract, { reports: evidence.reports || [], verified: evidence.verified || [], repro: evidence.repro || [], reviewPassed: reviewed, preexisting: evidence.preexisting?.command, scripts: evidence.scripts })
   const result = completion({
     criteria,
     risk,

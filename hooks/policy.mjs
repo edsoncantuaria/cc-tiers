@@ -47,7 +47,7 @@ function readText(file) {
   }
 }
 
-function readScripts(projectDir, manifest = 'package.json') {
+export function readScripts(projectDir, manifest = 'package.json') {
   try {
     const scripts = JSON.parse(readText(path.join(projectDir, manifest))).scripts
     return scripts && typeof scripts === 'object' ? scripts : {}

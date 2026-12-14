@@ -126,17 +126,34 @@ export function oneSpacing(text) {
 const CD_RE = /^cd\s+(\S+)\s+&&\s+(.*)$/
 
 /** A command line split into its `cd <dir> &&` prefix (dir '' when none) and the command itself. */
-function splitCd(text) {
+export function splitCd(text) {
   const line = oneSpacing(text)
   const cd = CD_RE.exec(line)
   return cd ? { dir: cd[1].replace(/^(\.\/)+/, '').replace(/\/+$/, ''), command: cd[2] } : { dir: '', command: line }
 }
 
+/** O nome do script que `npm test`, `npm run <nome>` ou `npm run-script <nome>` roda; null para qualquer outro comando. */
+function npmScriptName(command) {
+  return command === 'npm test' ? 'test' : /^npm run(?:-script)? (\S+)$/.exec(command)?.[1] ?? null
+}
+
+/** True quando um comando é o texto inteiro de um script e o outro é o `npm` que roda esse script; scripts é o package.json do diretório do gate. */
+function sameScript(a, b, scripts) {
+  const runs = (npm, text) => {
+    const name = npmScriptName(npm)
+    const body = name !== null && scripts && Object.hasOwn(scripts, name) ? scripts[name] : undefined
+    return typeof body === 'string' && oneSpacing(body) === text
+  }
+  return runs(a, b) || runs(b, a)
+}
+
 /** True when the verified line is the criterion's command; a criterion without a cd is credited behind any cd, one with a cd needs the same dir. */
-function sameCommand(verified, check) {
+function sameCommand(verified, check, scripts = {}) {
   const line = splitCd(verified)
   const wanted = splitCd(check)
-  return line.command === wanted.command && (!wanted.dir || line.dir === wanted.dir)
+  if (wanted.dir && line.dir !== wanted.dir) return false
+  // O package.json lido onde o gate rodou a linha torna o `npm` e o texto do script o mesmo comando.
+  return line.command === wanted.command || sameScript(line.command, wanted.command, Object.hasOwn(scripts, line.dir) ? scripts[line.dir] : undefined)
 }
 
 /** True when the evidence names the command as whole tokens: not inside a longer word, flag or path. */
@@ -151,7 +168,7 @@ export function checksCommand(criterion, command) {
 }
 
 /** The criteria with the state the evidence supports: a declared pass alone is not evidence until a verified command or a passed review backs it. */
-export function evaluateCriteria(contract, { reports = [], verified = [], repro = [], reviewPassed = false, failedCriteria = [], preexisting = '' } = {}) {
+export function evaluateCriteria(contract, { reports = [], verified = [], repro = [], reviewPassed = false, failedCriteria = [], preexisting = '', scripts = {} } = {}) {
   const reported = new Map()
   for (const report of reports) reported.set(String(report.id).toUpperCase(), report)
   const failed = new Set(failedCriteria.map(criterionKey))
@@ -164,12 +181,12 @@ export function evaluateCriteria(contract, { reports = [], verified = [], repro 
       return { ...evaluated('unverifiable', false, `declared pre-existing: ${report.evidence}`), inherited: true }
     }
     if (report?.state === 'fail') return evaluated('fail', false, report.evidence)
-    const command = criterion.check && verified.find((item) => sameCommand(item, criterion.check))
+    const command = criterion.check && verified.find((item) => sameCommand(item, criterion.check, scripts))
     const isRepro = criterion.kind === 'repro' && criterion.check
     if (command && !isRepro) return evaluated('pass', true, command)
     if (isRepro) {
       // A repro is evidenced by its command passing now, a declared failure before the fix, and a review that confirms the declaration.
-      const before = repro.find((item) => item.command && sameCommand(item.command, criterion.check))
+      const before = repro.find((item) => item.command && sameCommand(item.command, criterion.check, scripts))
       const none = repro.find((item) => !item.command)
       if (command && before) {
         const shown = `failed before (declared): ${before.evidence}; passes now: \`${command}\``
