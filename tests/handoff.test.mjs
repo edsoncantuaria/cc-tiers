@@ -43,7 +43,8 @@ function startSession(env, payload = {}) {
   return JSON.parse(proc.stdout).hookSpecificOutput.additionalContext
 }
 
-const hookEnv = ({ data, project }) => ({ CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: project })
+// O HOME é temporário: o início da sessão cria o mapa de um projeto com manifesto na pasta de mapas do home.
+const hookEnv = ({ data, project }) => ({ CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: project, HOME: path.join(path.dirname(data), 'home') })
 
 test('the note is keyed by the real path of the project, and by nothing else', (t) => {
   const { data, project, file, otherFile } = workspace(t)
@@ -304,7 +305,7 @@ test('SessionStart with resume, compact or fork, another project, no source or n
     assert.equal(handoff.readHandoff(space.file).deliveredAt, null, source)
   }
   assert.ok(!startSession(hookEnv({ data: space.data, project: space.other }), { source: 'startup', session_id: 's-other' }).includes(BEGIN))
-  assert.ok(!startSession({ CLAUDE_PLUGIN_DATA: '', CLAUDE_PROJECT_DIR: space.project }, { source: 'startup' }).includes(BEGIN))
+  assert.ok(!startSession({ ...hookEnv(space), CLAUDE_PLUGIN_DATA: '' }, { source: 'startup' }).includes(BEGIN))
   assert.equal(handoff.readHandoff(space.file).deliveredAt, null)
   assert.ok(startSession(hookEnv(space), { session_id: 's-none' }).includes(BEGIN), 'no source is a startup')
 })

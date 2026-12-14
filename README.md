@@ -65,20 +65,22 @@ A repo map is one markdown file per repository with what the code does not show 
 
 The maps folder is the `map_dir` option (`/config`); empty means `~/.claude/mapas`, and a leading `~` is the home folder. A file that is not a regular file, a name with a line break, and a map whose `Path:` line names another directory are ignored.
 
+**Automatic map.** When the project has no map and is a git repository or has a known manifest (`package.json`, `composer.json`, `pyproject.toml`, `requirements*.txt`, `go.mod`, `Cargo.toml` or a `Makefile`), the SessionStart hook creates `<folder name>.md` in the maps folder, with a `Path:` line for the real directory, and the summary names it and says it was created just now. No model is called and no command is run: the content is what the project files state, each item naming its file: manifests and locks found, the test, lint and build scripts as written, the declared versions of the runtime and of the dependencies, the Makefile targets, the CI workflow names, the Dockerfile `FROM` lines and the base branch read from `.git`. A line under the title says the map was generated automatically and that `/cc-tiers:setup` reviews and completes it. Every value copied from a project file is cut to one line, with no control character and no `CC_TIERS_` marker, secrets redacted and the size bounded, because the repository is not a trusted source; lists and the whole map have a cap, and a cut list says so. `.env` and credentials files are never read. It never replaces anything: with any map already resolved for the project, or a file already at the target, nothing is written, and two sessions starting together leave one whole file. A folder that is no repository and has no manifest gets no map, and the summary says `none`. The option `auto_map` (`on` by default) turns creation off with `off`; a map that exists is still read. A failure to read a file or to write the map never breaks the session start.
+
 **What reads it.** The session summary has a `Repo map:` line with the path, or `none`, and tells the session to read the map before it assumes the stack, the test or lint command, or the base branch. The `cc-tiers:map` skill (`skills/map/SKILL.md`) holds the same rule, and the researcher reads the map first. With no map, the session suggests `/cc-tiers:setup` once, in one line, and until then takes commands from the Makefile, the manifest or the README and never invents one.
 
-**Precedence.** The repo's own versioned `CLAUDE.md` wins over the map, the map wins over generic rules, and the code wins over both where they differ: a version in a lock file is the fact, and the map is the claim to check. cc-tiers never writes a map by itself: the skill only reads, and `/cc-tiers:setup` writes.
+**Precedence.** The repo's own versioned `CLAUDE.md` wins over the map, the map wins over generic rules, and the code wins over both where they differ: a version in a lock file is the fact, and the map is the claim to check. The skill only reads: a map is written by the SessionStart hook when there is none (Automatic map) and by `/cc-tiers:setup`.
 
 ---
 
 ## 🛠️ Setup
 
-`/cc-tiers:setup [--project]` writes the repo map of the project and checks what the plugin needs. It runs only when you type it (`disable-model-invocation: true`), delegates nothing, and the only file it writes is the map: never a project file, a `CLAUDE.md` or an `AGENTS.md`.
+`/cc-tiers:setup [--project]` reviews and completes the repo map of the project, the automatic one included, and checks what the plugin needs. It runs only when you type it (`disable-model-invocation: true`), delegates nothing, and writes the map and, with `--project`, one line in `.git/info/exclude`: never a project file, a `CLAUDE.md` or an `AGENTS.md`.
 
-1. **Find the map.** A helper (`hooks/map_cli.mjs`) prints `Map:` (the map in use, or `none`) and `Target:` (where a new map goes): `<folder name>.md` in the maps folder, or `.claude/cc-tiers-map.md` in the project with `--project`. A file at the target that is not the one `Map:` named is another repository's map: setup leaves it alone and asks for another name.
+1. **Find the map.** A helper (`hooks/map_cli.mjs`) prints `Map:` (the map in use, which may be the automatic one, or `none`) and `Target:` (where a new map goes): `<folder name>.md` in the maps folder, or `.claude/cc-tiers-map.md` in the project with `--project`. A file at the target that is not the one `Map:` named is another repository's map: setup leaves it alone and asks for another name.
 2. **Inspect, read only.** Manifests and their locks, the Makefile, the CI files, the README, `docs/` and the ADR folders, the git remote and the base branch. Git runs only read commands (`git remote get-url`, `git rev-parse`, `git ls-files`, `git status`, `git config --get` and the like), which need no permission prompt.
 3. **Write the map as an index**, about 100 lines: a header with `Path`, `Remote`, `Stack` and `Base branch`, then Commands (each with the file it comes from), Versions (from a lock or a manifest, naming the file), Where things are, Conventions and Gotchas. It never copies what the repo already holds and never invents a version, a command or a branch: what it did not find is written `not found`.
-4. **Ask before it writes.** With an existing map it shows the lines that would change and asks with `AskUserQuestion`; it never overwrites on its own. With `--project` it also adds the map to `.git/info/exclude`, so it stays out of git.
+4. **Ask before it writes.** With an existing map, the automatic one included, it shows the lines that would change and asks with `AskUserQuestion`; it never overwrites on its own. With `--project` it also adds the map to `.git/info/exclude`, so it stays out of git.
 5. **Check what the plugin needs**: Node 18 or newer, the built-in `code-review` skill, and cc-cost. It reads the project's own `CLAUDE.md`, if there is one, and says what it lacks compared with the map, without editing it.
 
 It ends with a short report: the map path, what was found, what stayed `not found`, and the prerequisites, each as ok or missing.
@@ -468,7 +470,7 @@ The first write adds the file to `.git/info/exclude` when the project is a git c
 
 0.13.2 changes how the hook counts what is not the model's fault: a command that hits `verify_timeout` is not validated, no longer a failure; a `cd` to an absolute directory inside the project runs as its relative form; lock and busy-resource output is a confirmed infra diagnosis; a hand-back is read in every row shape and by the agent's latest run, and counted once; a pass whose only failed criteria check the pre-existing command takes the pre-existing path; a `CC_TIERS_RESPEC` that fixes a criterion a failure named uncounts that failure once per task; and the small path note needs a change verb and stays away from continuations, research, validation, and decisions that point back.
 
-0.14 changes what the plugin is about, not its controls: it resolves the task (repo map, research, criteria, implementation, verification, review), the model tiers are one mechanism inside that flow, and the cycle is leaner (Lean cycle). It adds `/cc-tiers:handoff` and `/cc-tiers:setup`, and the options `map_dir` and `comment_language`.
+0.14 changes what the plugin is about, not its controls: it resolves the task (repo map, research, criteria, implementation, verification, review), the model tiers are one mechanism inside that flow, and the cycle is leaner (Lean cycle). It adds `/cc-tiers:handoff` and `/cc-tiers:setup`, and the options `map_dir`, `auto_map` and `comment_language`.
 
 ### Risk assessment
 
@@ -761,7 +763,7 @@ An internal error in a cc-tiers hook is never taken as a success. `before_agent`
 | `/cc-tiers:qa <change, PR, module, bug or fix>` | QA investigation: audit, bug reproduction, or fix validation. Edits no production code, and an Opus review checks the typed findings. Only this command starts it; the orchestrator also reads its method in two cases (see QA) |
 | `/cc-tiers:report [--all]` | Per-task table for this session: tiers, attempts, effort, review, verify, status, and cost next to Opus rates, then risk, completion, confidence, and measured time, and the criteria table of each finished task. The Verify column says `ok`, `flaky`, or `not validated` |
 | `/cc-tiers:handoff [show\|drop]` | Save a short note so a new session of this project continues from here, or show or drop that note. Writes nothing in the repository (see Sessions and handoff) |
-| `/cc-tiers:setup [--project]` | Write the repo map of this project (an index of its commands, versions and pointers) and check what the plugin needs. Runs only when you type it, and the map is the only file it writes (see Setup) |
+| `/cc-tiers:setup [--project]` | Review and complete the repo map of this project (an index of its commands, versions and pointers), the automatic one included, and check what the plugin needs. Runs only when you type it; it writes the map and, with `--project`, one line in `.git/info/exclude` (see Setup) |
 | `/cc-tiers:memory [list\|add\|invalidate\|delete\|prune\|clear]` | List, add, invalidate, delete, prune, or clear what cc-tiers remembers about this project. No edits to code |
 | `/cc-tiers:redo <slug> [reason]` | Mark a done task as sent back by you, so the sent-back figures in `/cc-tiers:insights` count it. `--undo <slug>` removes one mark. No edits to code |
 | `/cc-tiers:insights` | Failures by category, escalation reasons, estimated cost by risk, unverified gates, and confidence, plus how each start tier fared (routing in hindsight), the failure research counts, the tasks you sent back, and the writer modes, from the local telemetry. Changes nothing |
@@ -825,7 +827,8 @@ Open `/config` and set the cc-tiers rows. They apply on the next session (the Se
 | `task_budget_minutes` | `0` | Minutes from a task's first delegation before writer calls need your approval. 0–1440. 0 is no limit |
 | `budget_warn_at` | `80` | Percent of a task budget at which cc-tiers warns before the limit. 50–99 |
 | `map_dir` | empty | Folder with one repo map per repository (stack, test and lint commands, base branch). Empty uses `~/.claude/mapas`. A map is found by its `Path:` line or by `<folder name>.md`; `.claude/cc-tiers-map.md` in the project wins over both (see Repository map) |
-| `comment_language` | empty | Language of the comments and docblocks in code a writer writes or changes, for example `pt-BR` or `English`. Empty: each agent follows the repo's own comment rules. One line, up to 40 characters, with no line break or control character. Existing comments are not rewritten |
+| `auto_map` | `on` | `on` creates the repo map from the project's own files at the start of a session in a git repository or a folder with a known manifest that has no map, and never replaces one. `off` creates none; an existing map is still read. `/cc-tiers:setup` reviews and completes the automatic map (see Repository map) |
+| `comment_language` | empty | Language of the comments and docblocks in code a writer writes or changes, for example `pt-BR` or `English`. Empty: each agent follows the repo's own comment rules. Longer than 40 characters is cut; a line break, a control character or a `CC_TIERS_` marker discards the value. Existing comments are not rewritten |
 | `contract_approval` | `critical` | From which risk a task's criteria need your OK before its first delegation: `critical`, `high`, or `off`. Without a human, `CC_TIERS_APPROVED: none - <reason>` caps confidence at moderate |
 
 The default `verify_allow` is `npm test, npm run test, node --test, npx tsc, npx eslint, npx vitest, npx jest, npx playwright test, vendor/bin/phpunit, ./vendor/bin/phpunit, vendor/bin/phpstan, ./vendor/bin/phpstan, vendor/bin/phpcs, ./vendor/bin/phpcs, pytest, python -m pytest, go test, cargo test, wc -l, grep -c, git diff --name-only, git diff --stat, git status --short`.
@@ -923,7 +926,7 @@ claude --plugin-dir .
 | `commands/insights.md` | `/cc-tiers:insights` |
 | `commands/redo.md` | `/cc-tiers:redo` |
 | `hooks/redo.mjs` | The helper behind `/cc-tiers:redo`: finds the task, marks or unmarks the re-ask, and writes the event |
-| `hooks/map.mjs`, `hooks/map_cli.mjs` | The repo map lookup, and the helper behind `/cc-tiers:setup` |
+| `hooks/map.mjs`, `hooks/map_cli.mjs` | The repo map lookup and the automatic map, and the helper behind `/cc-tiers:setup` |
 | `hooks/handoff.mjs`, `hooks/handoff_cli.mjs` | The handoff note: save, redact, deliver once, and the helper behind `/cc-tiers:handoff` |
 | `hooks/base.mjs` | Helpers shared by the modules below: paths, file lists, and dollars |
 | `hooks/risk.mjs` | Risk scoring: five dimensions and the level |

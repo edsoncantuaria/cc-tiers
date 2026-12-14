@@ -419,6 +419,7 @@ export function mergeRouting(defaults, project = null, user = null) {
   const adaptiveReview = parseLearn(config.adaptive_review, parseLearn(defaults.adaptiveReview, true))
   const codeReview = parseLearn(config.code_review, parseLearn(defaults.codeReview, true))
   const mapDir = String(config.map_dir || defaults.mapDir || '').trim()
+  const autoMap = parseLearn(config.auto_map, parseLearn(defaults.autoMap, true))
   const commentLanguage = parseCommentLanguage(config.comment_language || defaults.commentLanguage)
   const contractApproval = parseContractApproval(config.contract_approval, parseContractApproval(source.contractApproval, parseContractApproval(defaults.contractApproval)))
   const prices = defaults.prices && typeof defaults.prices === 'object' ? defaults.prices : { families: {}, models: {} }
@@ -491,6 +492,7 @@ export function mergeRouting(defaults, project = null, user = null) {
     adaptiveReview,
     codeReview,
     mapDir,
+    autoMap,
     commentLanguage,
     contractApproval,
     prices,
@@ -998,9 +1000,9 @@ export function verifyLine(routing) {
   return `Verify: on (gate runs CC_TIERS_VERIFY commands; review needs evidence). ${evidence}`
 }
 
-function mapLine(map) {
+function mapLine(map, created) {
   return map
-    ? `Repo map: ${map}. Read it before assuming the stack, the test or lint command, or the base branch; the repo's own versioned CLAUDE.md wins over it, and it wins over generic rules.`
+    ? `Repo map: ${map}. Read it before assuming the stack, the test or lint command, or the base branch; the repo's own versioned CLAUDE.md wins over it, and it wins over generic rules.${created ? ' Created just now from the project files; /cc-tiers:setup reviews and completes it.' : ''}`
     : 'Repo map: none. /cc-tiers:setup writes one; until then take commands from the Makefile, the manifest or the README, and never invent one.'
 }
 
@@ -1043,7 +1045,7 @@ export function formatSessionContext(routing, projectNote, snapshot = {}) {
   if (routing.commentLanguage) lines.push(`Comment language: ${routing.commentLanguage}.`)
   const model = sessionModelName(snapshot.model)
   if (model) lines.push(`Orchestrator model at session start: ${model} (/model opus or /model fable changes it).`)
-  if (snapshot.map !== undefined) lines.push(mapLine(snapshot.map))
+  if (snapshot.map !== undefined) lines.push(mapLine(snapshot.map, snapshot.mapCreated))
   if (snapshot.projectAllow?.length) lines.push(`Project verifyAllow in effect (.claude/cc-tiers.json, unchanged since this session began): ${snapshot.projectAllow.map((entry) => entry.join(' ')).join(', ')}.`)
   if (routing.notes?.length) lines.push(`Config notes: ${routing.notes.join(' ')}`)
   lines.push(...guidance(routing, snapshot.budget, snapshot.history))
@@ -2768,7 +2770,7 @@ const RUBRIC_FILE = '.claude/cc-tiers-rubric.md'
 const MAX_RUBRIC = 4096
 
 /** The first `max` bytes of a project file; '' when it is missing, not a regular file, outside the project (symlinks followed) or unreadable. */
-function readInsideProject(projectDir, rel, max) {
+export function readInsideProject(projectDir, rel, max) {
   if (!projectDir) return ''
   try {
     const root = realpathSync(path.resolve(projectDir))
@@ -3729,6 +3731,7 @@ export function userFromEnv(env = process.env) {
     adaptive_review: env.CLAUDE_PLUGIN_OPTION_ADAPTIVE_REVIEW || null,
     code_review: env.CLAUDE_PLUGIN_OPTION_CODE_REVIEW || null,
     map_dir: env.CLAUDE_PLUGIN_OPTION_MAP_DIR || '',
+    auto_map: env.CLAUDE_PLUGIN_OPTION_AUTO_MAP || null,
     comment_language: env.CLAUDE_PLUGIN_OPTION_COMMENT_LANGUAGE || '',
     trivial_extra: env.CLAUDE_PLUGIN_OPTION_TRIVIAL_EXTRA || '',
     risky_extra: env.CLAUDE_PLUGIN_OPTION_RISKY_EXTRA || '',

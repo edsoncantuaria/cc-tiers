@@ -304,7 +304,7 @@ function snapshot(root) {
   return seen
 }
 
-test('resolving a map writes nothing, and the helper has no write call', (t) => {
+test('resolving a map writes nothing, and the one write call of the helper creates a file exclusively', (t) => {
   const { dir, home, project, map } = workspace(t)
   const app = project('app')
   map('app.md', header(`\`${app}\``))
@@ -313,7 +313,9 @@ test('resolving a map writes nothing, and the helper has no write call', (t) => 
   resolveMap(path.join(dir, 'gone'), { home })
   assert.deepEqual(snapshot(dir), before)
   const source = readFileSync(path.join(ROOT, 'hooks', 'map.mjs'), 'utf8')
-  assert.doesNotMatch(source, /write|mkdir|unlink|rename|rm(Sync)?\(|appendFile|copyFile|chmod|utimes/i)
+  assert.doesNotMatch(source, /unlink|rename|rm(Sync)?\(|appendFile|copyFile|chmod|utimes/i)
+  assert.equal(source.match(/writeFileSync\(/g).length, 1)
+  assert.match(source, /writeFileSync\(target, text, \{ flag: 'wx' \}\)/)
 })
 
 const routingWith = (user = {}) => tiers.mergeRouting(DEFAULTS, null, user)

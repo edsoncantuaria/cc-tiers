@@ -16,7 +16,7 @@ import {
   withSession,
 } from './cc_tiers.mjs'
 import { CONTEXT_CAP, deliverHandoff, handoffPath } from './handoff.mjs'
-import { resolveMap } from './map.mjs'
+import { createMap, resolveMap } from './map.mjs'
 
 function fallback(error) {
   return hookOutput(
@@ -32,7 +32,9 @@ function main() {
   const ctx = openContext(payload)
   const { routing, ccCost: installed } = ctx
   const history = routing.learn && ctx.projectDir ? loadHistory(historyPath(ctx.projectDir)) : null
-  const map = resolveMap(ctx.projectDir, { mapDir: routing.mapDir })
+  const found = resolveMap(ctx.projectDir, { mapDir: routing.mapDir })
+  const created = found || !routing.autoMap ? '' : createMap(ctx.projectDir, { mapDir: routing.mapDir })
+  const map = found || created
   const { text, pending } = withSession(ctx, payload, (state, { budget }) => ({
     pending: takePending(state),
     text: formatSessionContext(routing, ctx.projectNote, {
@@ -45,6 +47,7 @@ function main() {
       openWork: openWork(state),
       projectAllow: projectAllowInEffect(ctx, state),
       map,
+      mapCreated: Boolean(created),
       model: payload.model,
     }),
   }))
