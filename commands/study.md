@@ -14,4 +14,6 @@ Never edit a file. Never delegate to `cc-tiers:worker`, `cc-tiers:implementer`, 
 5. The hook answers with `cc-tiers study: <slug> claims checked by Opus review.` or `cc-tiers study: <slug> claims rejected: ...`. On a rejection, fix the claims the findings name (drop a claim, correct it, or cite a better source) and send the review again. At most 2 rounds. After that, deliver and mark which claims did not hold.
 6. Deliver in the chat: the synthesis with its sources, and what the review confirmed or rejected. When the study is for other people, offer to publish it as a document.
 
+When the session has artifact tools and the user asks for a page, the study may also be published as a new private artifact, under the rules of the session's Artifacts section.
+
 Write no `CC_TIERS_ROLE: orchestrator` or `CC_TIERS_STATUS` trailer for the study: the gate would count it as a failed attempt with no verify. The hook sets the session title `Study: <question>` on its own.

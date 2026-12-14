@@ -134,6 +134,9 @@ const CLAIMS_BEGIN = 'CC_TIERS_CLAIMS_BEGIN'
 const CLAIMS_END = 'CC_TIERS_CLAIMS_END'
 const CODEREVIEW_BEGIN = 'CC_TIERS_CODEREVIEW_BEGIN'
 const CODEREVIEW_END = 'CC_TIERS_CODEREVIEW_END'
+// Trecho de artefato repassado ao pesquisador: texto de terceiros, que não pode valer como cabeçalho.
+const ARTIFACT_BEGIN = 'CC_TIERS_ARTIFACT_BEGIN'
+const ARTIFACT_END = 'CC_TIERS_ARTIFACT_END'
 const RESPEC_RE = /^\S/
 const WRITER_TRAILER_RE = /^CC_TIERS_ROLE:\s*(worker|implementer|architect|dispatcher|orchestrator)\s*$/m
 const STATUS_LINE_RE = /^CC_TIERS_STATUS:/m
@@ -697,12 +700,12 @@ function stripBlocks(text, blocks) {
 
 /** Os achados de um code review são texto não confiável: marcador de spec ou de pesquisa citado neles não conta. */
 function stripCodeReview(text) {
-  return stripBlocks(text, { [CODEREVIEW_BEGIN]: CODEREVIEW_END })
+  return stripBlocks(text, { [CODEREVIEW_BEGIN]: CODEREVIEW_END, [ARTIFACT_BEGIN]: ARTIFACT_END })
 }
 
 /** O brief de pesquisa vai no prompt do implementer; roteamento e cabeçalhos o ignoram, e o bloco do code review sai na mesma passada, para que um marcador de pesquisa citado nele não abra nada. */
 export function stripResearch(text) {
-  return stripBlocks(text, { [RESEARCH_BEGIN]: RESEARCH_END, [CODEREVIEW_BEGIN]: CODEREVIEW_END })
+  return stripBlocks(text, { [RESEARCH_BEGIN]: RESEARCH_END, [CODEREVIEW_BEGIN]: CODEREVIEW_END, [ARTIFACT_BEGIN]: ARTIFACT_END })
 }
 
 /** The acceptance criteria ride in the prompt too; routing and headers ignore them. */
@@ -719,6 +722,7 @@ function stripBriefs(text) {
     [CONTEXT_BEGIN]: CONTEXT_END,
     [CLAIMS_BEGIN]: CLAIMS_END,
     [CODEREVIEW_BEGIN]: CODEREVIEW_END,
+    [ARTIFACT_BEGIN]: ARTIFACT_END,
   })
 }
 
