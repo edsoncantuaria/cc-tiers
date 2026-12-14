@@ -230,10 +230,10 @@ export function parseContractApproval(value, fallback = 'critical') {
 
 const MAX_COMMENT_LANGUAGE = 40
 
-/** Língua dos comentários: vazia se tiver quebra de linha ou CC_TIERS_ (injetaria cabeçalho no bloco de contexto); cortada em MAX_COMMENT_LANGUAGE. */
+/** Língua dos comentários: vazia se tiver caractere de controle, quebra de linha ou CC_TIERS_ (injetaria texto no bloco de contexto); cortada em MAX_COMMENT_LANGUAGE. */
 function parseCommentLanguage(value) {
   const text = String(value ?? '')
-  return /[\r\n\u2028\u2029]|CC_TIERS_/i.test(text) ? '' : text.trim().slice(0, MAX_COMMENT_LANGUAGE)
+  return /[\p{Cc}\u2028\u2029]|CC_TIERS_/iu.test(text) ? '' : text.trim().slice(0, MAX_COMMENT_LANGUAGE).trim()
 }
 
 export function parseEffort(value) {
