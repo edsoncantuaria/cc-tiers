@@ -15,6 +15,7 @@ import {
   takePending,
   withSession,
 } from './cc_tiers.mjs'
+import { CONTEXT_CAP, deliverHandoff, handoffPath } from './handoff.mjs'
 
 function fallback(error) {
   return hookOutput(
@@ -44,7 +45,8 @@ function main() {
     }),
   }))
   const body = pending ? `${text}\n\n${pending}` : text
-  process.stdout.write(`${JSON.stringify(hookOutput('SessionStart', body))}\n`)
+  const print = (handoff) => process.stdout.write(`${JSON.stringify(hookOutput('SessionStart', handoff ? `${body}\n\n${handoff}` : body))}\n`)
+  deliverHandoff(handoffPath(ctx.dataDir, ctx.projectDir), payload.source, CONTEXT_CAP - body.length - '\n\n'.length, print)
 }
 
 try {

@@ -18,7 +18,7 @@ const SETTINGS = new Map([
   ['--telemetry', 'CLAUDE_PLUGIN_OPTION_TELEMETRY'],
   ['--project', 'CLAUDE_PROJECT_DIR'],
 ])
-const PLACEHOLDER_RE = /\$\{[^}]*\}/
+export const PLACEHOLDER_RE = /\$\{[^}]*\}/
 
 /** Splits the leading --telemetry/--project pairs off the arguments; an empty value or an unsubstituted placeholder is dropped. */
 function takeSettings(args) {
