@@ -433,3 +433,12 @@ test('a manifest that is a link to a file outside the project gives no content, 
   const gnu = buildMap(project('gnu', { GNUmakefile: 'test:\n\t./run\n' }))
   assert.ok(gnu.includes('- Make targets: `test` (GNUmakefile)'))
 })
+
+test('a manifest that is a link to another file inside the project, such as .env, is not read', (t) => {
+  const { project } = workspace(t)
+  const dir = project('inner', { 'package.json': { name: 'inner' }, '.env': 'API_KEY: sk-live-123\n' })
+  symlinkSync(path.join(dir, '.env'), path.join(dir, 'Makefile'))
+  const map = buildMap(dir)
+  assert.ok(map.includes('`package.json`'))
+  assert.equal(map.includes('API_KEY'), false)
+})

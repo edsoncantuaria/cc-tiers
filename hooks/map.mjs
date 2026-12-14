@@ -144,6 +144,8 @@ function readText(dir, name) {
   if (!isRegularFile(path.join(dir, name))) return null
   // Arquivo sem permissão de leitura lança: a sessão fica sem mapa e a próxima tenta de novo.
   accessSync(path.join(dir, name), constants.R_OK)
+  // Um link, mesmo para dentro do projeto, não é lido: o alvo pode ser um arquivo de segredos.
+  if (realpathSync(path.join(dir, name)) !== path.join(realpathSync(dir), name)) return ''
   const text = readInsideProject(dir, name, MAX_FILE_BYTES + 1)
   return Buffer.byteLength(text) > MAX_FILE_BYTES ? null : text
 }
