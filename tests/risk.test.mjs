@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { RISK_LEVELS, TEXT_KEYWORD_FACTOR, riskRank, assessRisk, testsAvailableIn } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'risk.mjs')).href)
+const { RISK_LEVELS, TEXT_KEYWORD_FACTOR, riskRank, assessRisk, isSensitivePath, testsAvailableIn } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'risk.mjs')).href)
 
 const dims = (input) => assessRisk(input).dimensions
 const withTests = { testsAvailable: true }
@@ -59,9 +59,9 @@ test('an ordinary path whose word only starts with a sensitive stem is not sensi
 
 test('a sensitive word in a path is critical, however the path spells it', () => {
   const sensitive = [
-    'src/auth/login.js', 'src/auth-service/x.js', 'src/oauth.js', 'src/session.js', 'db/migrations/001.sql',
+    'src/auth/login.js', 'src/auth-service/x.js', 'src/oauth.js', 'src/auth/session.js', 'db/migrations/001.sql',
     'src/jwt-token.js', 'config/.env', 'config/.env.production', 'src/AuthService.ts', 'src/OAuthClient.php',
-    'src/oauth2/client.js', 'app/UserSession.php', 'lib/JWTToken.js', 'src/password_reset.py', 'ops/payments/run.sh',
+    'src/oauth2/client.js', 'app/AuthSession.php', 'lib/JWTToken.js', 'src/password_reset.py', 'ops/payments/run.sh',
     'src/ui/Login.vue', 'web/login.html',
   ]
   for (const file of sensitive) {
@@ -139,8 +139,60 @@ test('level high: data wording, contract with complexity, or a big sum', () => {
 })
 
 test('level critical: a small change can be critical', () => {
-  const result = assessRisk({ text: 'fix typo', files: ['src/session.js'], ...withTests })
+  const result = assessRisk({ text: 'fix typo', files: ['src/auth/session.js'], ...withTests })
   assert.equal(result.level, 'critical')
+})
+
+const AMBIGUOUS_FILES = ['src/session.js', 'app/UserSessions.php', 'lib/token.js', 'src/schema.sql', 'db/schemas/users.json']
+
+test('an ambiguous word in a path with no other signal is medium, and the factor names the path and says so', () => {
+  for (const file of AMBIGUOUS_FILES) {
+    const result = assessRisk({ text: 'rename a helper', files: [file], ...withTests })
+    assert.equal(result.dimensions.sensitivity, 1, file)
+    assert.equal(result.level, 'medium', file)
+    assert.ok(result.factors.includes(`ambiguous word in path, no other signal: ${file}`), file)
+    assert.ok(!result.factors.some((factor) => factor.startsWith('sensitive path')), file)
+  }
+  const handoff = assessRisk({ files: ['hooks/handoff.mjs', 'hooks/session_start.mjs', 'tests/handoff.test.mjs'], ...withTests })
+  assert.equal(handoff.level, 'medium')
+  assert.deepEqual(handoff.factors.filter((factor) => factor.includes('path')), ['ambiguous word in path, no other signal: hooks/session_start.mjs'])
+  assert.equal(assessRisk({ files: ['hooks/handoff.mjs', 'tests/handoff.test.mjs'], ...withTests }).level, 'low')
+})
+
+test('an ambiguous word in a path is critical when the text has a risk keyword or the path has another sensitive word', () => {
+  for (const file of AMBIGUOUS_FILES) {
+    for (const keywordRisk of [true, 'text']) {
+      const result = assessRisk({ files: [file], keywordRisk, ...withTests })
+      assert.equal(result.level, 'critical', `${keywordRisk} ${file}`)
+      assert.ok(result.factors.includes(`sensitive path: ${file}`), `${keywordRisk} ${file}`)
+    }
+  }
+  for (const file of ['src/auth/session.js', 'src/token/login.js', 'db/migrations/schema.sql', 'config/.env.token', 'src/jwt-token.js']) {
+    const result = assessRisk({ files: [file], ...withTests })
+    assert.equal(result.level, 'critical', file)
+    assert.ok(result.factors.includes(`sensitive path: ${file}`), file)
+  }
+})
+
+test('an ambiguous word in one path is not confirmed by another file, and data wording still lifts the task to high', () => {
+  const other = assessRisk({ files: ['hooks/session_start.mjs', 'src/util.js'], ...withTests })
+  assert.equal(other.level, 'medium')
+  assert.equal(assessRisk({ text: 'persist the sessions', files: ['hooks/session_start.mjs'], ...withTests }).level, 'high')
+})
+
+test('every other sensitive word and .env keep a path critical on their own', () => {
+  const words = ['auth', 'login', 'password', 'secret', 'credential', 'payment', 'billing', 'migration', 'jwt', 'crypto', 'acl', 'rbac', 'permission', 'security']
+  for (const file of [...words.map((word) => `src/${word}.js`), '.env', 'config/.env.local']) {
+    const result = assessRisk({ files: [file], ...withTests })
+    assert.equal(result.dimensions.sensitivity, 3, file)
+    assert.equal(result.level, 'critical', file)
+    assert.ok(result.factors.includes(`sensitive path: ${file}`), file)
+  }
+})
+
+test('isSensitivePath stays true for the ambiguous words and false for ordinary names', () => {
+  for (const file of AMBIGUOUS_FILES) assert.equal(isSensitivePath(file), true, file)
+  for (const file of ['hooks/handoff.mjs', 'src/tokenizer.js', 'src/sessionless/x.js']) assert.equal(isSensitivePath(file), false, file)
 })
 
 test('a review keyword alone is at most high, whether files, a directory or nothing is named', () => {

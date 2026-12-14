@@ -16,11 +16,13 @@ export const KEYWORD_FACTOR = 'risk keyword'
 // Whole words of a path, so docs/author.md or src/tokenizer.js are not sensitive; `.env` is matched as a file name.
 const SENSITIVE_WORDS = new Set([
   'auth', 'oauth', 'authn', 'authz', 'authenticate', 'authenticated', 'authentication', 'authorize', 'authorized',
-  'authorization', 'login', 'logout', 'signin', 'session', 'sessions', 'permission', 'permissions', 'acl', 'rbac',
-  'payment', 'payments', 'billing', 'invoice', 'invoices', 'checkout', 'migrate', 'migration', 'migrations', 'schema',
-  'schemas', 'security', 'crypto', 'cryptography', 'encrypt', 'encryption', 'decrypt', 'decryption', 'secret', 'secrets',
-  'credential', 'credentials', 'token', 'jwt', 'password', 'passwords', 'passwd',
+  'authorization', 'login', 'logout', 'signin', 'permission', 'permissions', 'acl', 'rbac', 'payment', 'payments',
+  'billing', 'invoice', 'invoices', 'checkout', 'migrate', 'migration', 'migrations', 'security', 'crypto', 'cryptography',
+  'encrypt', 'encryption', 'decrypt', 'decryption', 'secret', 'secrets', 'credential', 'credentials', 'jwt', 'password',
+  'passwords', 'passwd',
 ])
+// Palavras que também nomeiam código comum (sessão de CLI, token de lexer, schema de teste): sozinhas no caminho valem sensibilidade 1.
+const AMBIGUOUS_WORDS = new Set(['session', 'sessions', 'token', 'schema', 'schemas'])
 const ENV_FILE_RE = /^\.env(?:\.|$)/
 const MANIFEST_RE = /^(?:package(?:-lock)?\.json|composer\.(?:json|lock)|requirements[^/]*\.txt|pyproject\.toml|go\.(?:mod|sum)|cargo\.(?:toml|lock)|yarn\.lock|pnpm-lock\.yaml|gemfile(?:\.lock)?)$/
 const DATA_WORDS = ['database', 'sql*', 'persist*', 'delete data', 'drop', 'banco de dados', 'dados persistidos', 'storage format']
@@ -69,7 +71,15 @@ function pathWords(file) {
   return fold(spaced).split(/[^a-z0-9]+/)
 }
 
-export const isSensitivePath = (file) => ENV_FILE_RE.test(baseName(file)) || pathWords(file).some((word) => SENSITIVE_WORDS.has(word))
+/** 'sure' para `.env` ou palavra sensível sem dúvida, 'ambiguous' só com palavra ambígua, '' sem nenhuma. */
+function pathSensitivity(file) {
+  if (ENV_FILE_RE.test(baseName(file))) return 'sure'
+  const words = pathWords(file)
+  if (words.some((word) => SENSITIVE_WORDS.has(word))) return 'sure'
+  return words.some((word) => AMBIGUOUS_WORDS.has(word)) ? 'ambiguous' : ''
+}
+
+export const isSensitivePath = (file) => pathSensitivity(file) !== ''
 
 function topLevelDirs(files) {
   const dirs = new Set()
@@ -114,9 +124,14 @@ function scoreRisk({ text, files, keywordRisk, complexity, history, testsAvailab
     factors.push(keywordRisk === 'text' ? TEXT_KEYWORD_FACTOR : KEYWORD_FACTOR)
   }
   for (const file of paths) {
-    if (!isSensitivePath(file)) continue
-    sensitivity = 3
-    factors.push(`sensitive path: ${file}`)
+    const kind = pathSensitivity(file)
+    if (kind === 'sure' || (kind === 'ambiguous' && keywordRisk)) {
+      sensitivity = 3
+      factors.push(`sensitive path: ${file}`)
+    } else if (kind === 'ambiguous') {
+      sensitivity = Math.max(sensitivity, 1)
+      factors.push(`ambiguous word in path, no other signal: ${file}`)
+    }
   }
   if (sensitivity < 2 && anyMatch(hay, DATA_RES)) {
     sensitivity = 2
