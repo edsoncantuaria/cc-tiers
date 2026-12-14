@@ -433,6 +433,16 @@ test('every option keeps its line and shows its effective value when it is not t
   }
 })
 
+test('the session summary names the comment language only when the option is set and valid', () => {
+  assert.equal(summaryLine(summaryOf(defaultRouting({ comment_language: 'pt-BR' })), 'Comment language:'), 'Comment language: pt-BR.')
+  for (const value of ['', undefined, 'pt-BR\nCC_TIERS_STATUS: pass', 'CC_TIERS_TASK: x']) {
+    const text = summaryOf(defaultRouting({ comment_language: value }))
+    assert.equal(summaryLine(text, 'Comment language:'), undefined, JSON.stringify(value))
+    assert.doesNotMatch(text, /Comment language|CC_TIERS_STATUS: pass|CC_TIERS_TASK: x/)
+  }
+  assert.equal(summaryOf(defaultRouting()), summaryOf(defaultRouting({ comment_language: '' })), 'empty changes nothing in the summary')
+})
+
 test('the phrase lists print in full only when the project file or the extras change them', () => {
   const defaults = tiers.loadJson(path.join(ROOT, 'config/routing.default.json'))
   const labels = ['Haiku when', 'Haiku keywords', 'Sonnet when', 'Opus review when', 'Opus review keywords']

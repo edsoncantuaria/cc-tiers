@@ -21,6 +21,7 @@
   "adaptiveReview": true,
   "codeReview": true,
   "mapDir": "",
+  "commentLanguage": "",
   "profile": "balanced",
   "memory": true,
   "telemetry": "on",

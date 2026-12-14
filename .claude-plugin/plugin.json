@@ -249,6 +249,12 @@
       "description": "Folder with one repo map per repository (stack, test and lint commands, base branch). Empty (default): ~/.claude/mapas. A map is found by a Path: line naming the project folder, or by the file <folder name>.md; .claude/cc-tiers-map.md in the project wins over both.",
       "default": ""
     },
+    "comment_language": {
+      "type": "string",
+      "title": "Comment language",
+      "description": "Language of the comments and docblocks in code a writer writes or changes, for example pt-BR or English. Empty (default): each agent follows the repo's own comment rules. One line, up to 40 characters, with no line break.",
+      "default": ""
+    },
     "contract_approval": {
       "type": "string",
       "title": "Criteria approval",
