@@ -1,6 +1,6 @@
 ---
 name: dispatcher
-description: "Light mode: routes the work on Sonnet and calls Opus only to plan a multi-task request (cc-tiers:planner), to implement the ceiling (cc-tiers:architect), or to review risky work. Use as the session agent instead of the Opus orchestrator."
+description: "Light mode: resolves the request on Sonnet, with the same flow of research, criteria, verification and review, and calls Opus only to plan a multi-task request (cc-tiers:planner), to implement the ceiling (cc-tiers:architect), or to review risky work. Use as the session agent instead of the orchestrator."
 model: sonnet
 effort: medium
 color: cyan

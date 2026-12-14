@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: "Plans the work, routes each task to Haiku, Sonnet, or Opus, and sends Haiku output to the Sonnet checker and risky work to the Opus reviewer. Use for any implementation, fix, refactor, or multi-step change."
+description: "Resolves the request: reads the repo map, has the version in use researched, writes the criteria, has the work implemented and verified by the gate, and has it reviewed in a fresh context. Use for any implementation, fix, refactor, or multi-step change."
 model: opus
 effort: high
 color: purple

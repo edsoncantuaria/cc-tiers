@@ -3,7 +3,8 @@
  * `/cc-tiers:report` helper. Reads the session state cc-tiers keeps in the plugin
  * data directory and prints one Markdown table: each task, the tiers that ran it,
  * attempts, escalations, effort, review, how it ended, and its estimated cost
- * next to the same tokens at Opus rates. `--all` adds every kept session.
+ * next to the same tokens at Opus rates, then the criteria table of each finished
+ * task (what a commit or PR takes). `--all` adds every kept session.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'

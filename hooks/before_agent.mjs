@@ -4,7 +4,8 @@
  * model override, has no CC_TIERS_TASK header, or goes back below the tier the
  * counter already escalated to. With research on, it also refuses an implementer
  * or architect whose task has neither a researcher pass nor
- * CC_TIERS_RESEARCH: none - <reason>. Sets the effort the attempt runs at, and
+ * CC_TIERS_RESEARCH: none - <reason> or direct - <reason> (direct only at low or
+ * medium risk). Sets the effort the attempt runs at, and
  * delivers reports counted since the last hook.
  */
 
