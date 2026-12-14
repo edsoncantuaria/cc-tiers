@@ -5,7 +5,7 @@ description: "Use before assuming a repository's stack, the exact test or lint c
 
 # Repo map
 
-A repo map is one markdown file per repository with what cannot be found quickly by reading the code: stack and versions, the exact test and lint commands, the base branch, gotchas. Read it before you assume any of them.
+A repo map is one markdown file per repository with what cannot be found quickly by reading the code: stack and versions, the exact test and lint commands, the base branch, gotchas. Read it before you assume any of them. The map is an index: read it first, then read only the files it points to that the task at hand needs.
 
 ## Find it
 

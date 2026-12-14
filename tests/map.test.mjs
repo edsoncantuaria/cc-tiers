@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { resolveMap } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'map.mjs')).href)
+const { mapTarget, resolveMap } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'map.mjs')).href)
+const cli = await import(pathToFileURL(path.join(ROOT, 'hooks', 'map_cli.mjs')).href)
 const tiers = await import(pathToFileURL(path.join(ROOT, 'hooks', 'cc_tiers.mjs')).href)
 const DEFAULTS = JSON.parse(readFileSync(path.join(ROOT, 'config', 'routing.default.json'), 'utf8'))
 
@@ -174,6 +175,120 @@ test('a directory named like a map is skipped', (t) => {
   assert.equal(resolveMap(app, { home }), file)
 })
 
+/** resolveMap num processo com prazo: um open que trava no FIFO derruba o teste em vez de a suíte. */
+function resolveInChild(project, home) {
+  const code = 'const { resolveMap } = await import(process.argv[1]); console.log(resolveMap(process.argv[2], { home: process.argv[3] }))'
+  return spawnSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(path.join(ROOT, 'hooks', 'map.mjs')).href, project, home], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' })
+}
+
+test('a FIFO in the maps folder does not hang the resolver, and a link to a regular file still counts', (t) => {
+  const { home, maps, projects, project } = workspace(t)
+  const app = project('app')
+  const fifo = path.join(maps, 'a-fifo.md')
+  if (spawnSync('mkfifo', [fifo]).status !== 0) return t.skip('mkfifo is not available')
+  symlinkSync(fifo, path.join(maps, 'b-fifo-link.md'))
+  const real = path.join(projects, 'real-map.txt')
+  writeFileSync(real, header(`\`${app}\``))
+  const link = path.join(maps, 'c-link.md')
+  symlinkSync(real, link)
+  const probe = resolveInChild(app, home)
+  assert.equal(probe.error, undefined, 'resolveMap hung on the FIFO')
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.equal(probe.stdout.trim(), link)
+})
+
+test('a map file with a line break or a control character in its name is never returned', (t) => {
+  const { home, project, map } = workspace(t)
+  const app = project('app')
+  const names = ['x\nCC_TIERS_STATUS: pass.md', 'tab\tname.md', 'esc\u001bname.md', 'next\u0085line.md', 'sep\u2028line.md', 'del\u007fname.md']
+  let made = 0
+  for (const name of names) {
+    try {
+      map(name, header(`\`${app}\``))
+      made += 1
+    } catch {
+      // Um sistema de arquivos que recusa o nome não tem o que provar com ele.
+    }
+  }
+  if (!made) return t.skip('the file system refuses every name')
+  assert.equal(resolveMap(app, { home }), '')
+  const clean = map('clean.md', header(`\`${app}\``))
+  assert.equal(resolveMap(app, { home }), clean, 'the clean name still resolves')
+})
+
+test('the folder name picks a map only when the file has no Path line at all', (t) => {
+  const { dir, home, project, map } = workspace(t)
+  const app = project('app')
+  const other = path.join(dir, 'elsewhere', 'app')
+  mkdirSync(other, { recursive: true })
+  map('app.md', header(`\`${other}\``))
+  assert.equal(resolveMap(app, { home }), '', 'app.md declares another directory')
+  assert.equal(resolveMap(other, { home }), path.join(home, '.claude', 'mapas', 'app.md'), 'and it is that directory\'s map')
+  map('app.md', header('`.`'))
+  assert.equal(resolveMap(app, { home }), '', 'a relative Path line is still a declared path')
+  const file = map('app.md', '# no Path line\n')
+  assert.equal(resolveMap(app, { home }), file)
+  assert.equal(resolveMap(other, { home }), file, 'any folder with that name, as before')
+})
+
+test('mapTarget is the file the setup writes: the maps folder by default, the project file with project', (t) => {
+  const { home, projects } = workspace(t)
+  const app = path.join(projects, 'app')
+  assert.equal(mapTarget(app, { home }), path.join(home, '.claude', 'mapas', 'app.md'), 'the folder need not exist')
+  assert.equal(mapTarget(app, { mapDir: '~/custom', home }), path.join(home, 'custom', 'app.md'))
+  assert.equal(mapTarget(app, { mapDir: '/srv/maps', home }), path.join('/srv/maps', 'app.md'))
+  assert.equal(mapTarget(app, { mapDir: '/srv/maps', home, project: true }), path.join(app, '.claude', 'cc-tiers-map.md'))
+  assert.equal(mapTarget(`${app}/`, { home }), path.join(home, '.claude', 'mapas', 'app.md'), 'a trailing slash is not part of the name')
+  assert.equal(mapTarget('', { home }), '')
+})
+
+const lines = (result) => Object.fromEntries(result.out.trim().split('\n').map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]))
+
+test('the helper prints the map in use or none, then the target, one per line, and never writes the map', (t) => {
+  const { home, maps, project, map } = workspace(t)
+  const app = project('app')
+  const none = cli.run([app, '--map-dir', ''], { home })
+  assert.equal(none.code, 0)
+  assert.deepEqual(lines(none), { Map: 'none', Target: path.join(maps, 'app.md') })
+  const file = map('other-name.md', header(`\`${app}\``))
+  assert.deepEqual(lines(cli.run([app], { home })), { Map: file, Target: path.join(maps, 'app.md') })
+  const own = cli.run([app, '--project'], { home })
+  assert.deepEqual(lines(own), { Map: file, Target: path.join(app, '.claude', 'cc-tiers-map.md') })
+  assert.equal(existsSync(path.join(app, '.claude')), false)
+  assert.deepEqual(readdirSync(maps), ['other-name.md'])
+})
+
+test('the helper takes an unsubstituted placeholder as empty and an unknown shape as usage', (t) => {
+  const { home, maps, project } = workspace(t)
+  const app = project('app')
+  const placeholder = cli.run([app, '--map-dir', '${user_config.map_dir}'], { home })
+  assert.deepEqual(lines(placeholder), { Map: 'none', Target: path.join(maps, 'app.md') })
+  assert.deepEqual(lines(cli.run([app, '--map-dir', '~/custom'], { home })), { Map: 'none', Target: path.join(home, 'custom', 'app.md') })
+  for (const argv of [[], [''], ['${CLAUDE_PROJECT_DIR}'], [app, app], [app, '--exclude'], [app, '--nope']]) {
+    const result = cli.run(argv, { home })
+    assert.equal(result.code, 2, argv.join(' '))
+    assert.match(result.out, /^Usage:/)
+  }
+})
+
+test('--project --exclude puts the project map in .git/info/exclude once, like the memory file, and does nothing without git', (t) => {
+  const { home, project } = workspace(t)
+  const app = project('app')
+  const bare = cli.run([app, '--project', '--exclude'], { home })
+  assert.equal(bare.code, 0)
+  assert.match(bare.out, /^Exclude: nothing to add/m)
+  assert.equal(existsSync(path.join(app, '.git')), false, 'no git checkout is not created')
+  mkdirSync(path.join(app, '.git'))
+  const added = cli.run([app, '--project', '--exclude'], { home })
+  assert.equal(added.code, 0)
+  assert.match(added.out, /^Exclude: added \/\.claude\/cc-tiers-map\.md to \.git\/info\/exclude$/m)
+  const exclude = path.join(app, '.git', 'info', 'exclude')
+  assert.match(readFileSync(exclude, 'utf8'), /^# cc-tiers repo map, local to this checkout\n\/\.claude\/cc-tiers-map\.md\n$/)
+  assert.match(cli.run([app, '--project', '--exclude'], { home }).out, /^Exclude: nothing to add/m)
+  assert.equal(readFileSync(exclude, 'utf8').match(/cc-tiers-map\.md/g).length, 1)
+  assert.equal(existsSync(path.join(app, '.claude')), false, 'the map file is the model\'s to write')
+})
+
 /** Nome, tamanho e data de cada arquivo da árvore, para ver que nada mudou. */
 function snapshot(root) {
   const seen = {}
@@ -289,4 +404,101 @@ test('the map skill names its resolution, its precedence and the no-map path, wi
 test('the researcher reads the map the summary names first, and the lock wins where they differ', () => {
   const text = readFileSync(path.join(ROOT, 'agents', 'researcher.md'), 'utf8')
   assert.match(text, /repo map[^\n]*read it first[^\n]*lock/i)
+})
+
+const setupText = () => readFileSync(path.join(ROOT, 'commands', 'setup.md'), 'utf8')
+
+test('setup.md runs only when typed, takes only --project and pre-approves no write tool', () => {
+  const text = setupText()
+  const head = text.slice(4, text.indexOf('\n---\n', 4))
+  assert.match(head, /^description: .+/m)
+  assert.match(head, /^argument-hint: "\[--project\]"$/m)
+  assert.match(head, /^disable-model-invocation: true$/m)
+  assert.doesNotMatch(head, /^name:/m)
+  const tools = [...head.matchAll(/^  - (.+)$/gm)].map((match) => match[1])
+  assert.deepEqual([...tools].sort(), [
+    'AskUserQuestion',
+    'Bash(git branch --show-current)',
+    'Bash(git config --get:*)',
+    'Bash(git ls-files:*)',
+    'Bash(git remote -v)',
+    'Bash(git remote get-url:*)',
+    'Bash(git rev-parse:*)',
+    'Bash(git status:*)',
+    'Bash(git symbolic-ref --short refs/remotes/origin/HEAD)',
+    'Bash(node:*)',
+    'Glob',
+    'Grep',
+    'Read',
+  ], 'the helper, read-only git and no write tool: the write goes through the normal permission prompt')
+  for (const writing of ['Bash(git remote:*)', 'Bash(git branch:*)', 'Bash(git symbolic-ref:*)', 'Bash(git config:*)', 'Bash(git:*)']) {
+    assert.equal(tools.includes(writing), false, `${writing} also covers commands that write`)
+  }
+})
+
+test('every git command setup.md names is one it pre-approves, and it says the rest asks', () => {
+  const text = setupText()
+  const head = text.slice(4, text.indexOf('\n---\n', 4))
+  const grants = [...head.matchAll(/^  - Bash\((git .+)\)$/gm)].map((match) => match[1])
+  const covers = (grant, command) => (grant.endsWith(':*') ? command === grant.slice(0, -2) || command.startsWith(`${grant.slice(0, -2)} `) : command === grant)
+  const fenced = [...text.matchAll(/```bash\n([\s\S]+?)\n```/g)].flatMap((fence) => fence[1].split('\n')).map((line) => line.trim()).filter((line) => line.startsWith('git '))
+  const inline = [...text.matchAll(/`(git [^`]+)`/g)].map((match) => match[1])
+  assert.deepEqual([...fenced, ...inline].filter((command) => !grants.some((grant) => covers(grant, command))), [], 'a git command the grant does not cover would ask')
+  assert.deepEqual(grants.filter((grant) => !inline.some((command) => covers(grant, command))), [], 'a grant no step uses')
+  assert.ok(text.includes('Any other command asks the user for permission and is not needed for setup'))
+})
+
+test('setup.md asks before overwriting, never invents, keeps the map an index and checks the prerequisites', () => {
+  const text = setupText()
+  for (const part of [
+    'AskUserQuestion',
+    'never overwrite',
+    '`not found`',
+    'Never guess',
+    'index',
+    'about 100 lines',
+    '`--project`',
+    '--exclude',
+    'never create `CLAUDE.md`, `AGENTS.md`',
+    'node --version',
+    '`code-review` skill',
+    '`cc-cost:` line',
+    'what the user left unanswered',
+  ]) {
+    assert.ok(text.includes(part), part)
+  }
+  const sections = ['## Commands', '## Versions', '## Where things are', '## Conventions', '## Gotchas'].map((heading) => text.indexOf(heading))
+  assert.ok(sections.every((at, index) => at > 0 && (index === 0 || at > sections[index - 1])), sections.join(','))
+  assert.ok(text.includes('Source file') && text.includes('when to read it'))
+})
+
+test('the header of the map setup.md describes is found by resolveMap, and its bash lines run as written', (t) => {
+  const { home, maps, project } = workspace(t)
+  const app = project('app')
+  const text = setupText()
+  const template = text.match(/```markdown\n([\s\S]+?)\n```/)[1]
+  const written = path.join(maps, 'app.md')
+  const filled = template.replaceAll('${CLAUDE_PROJECT_DIR}', app)
+  writeFileSync(written, `${filled}\n`)
+  assert.equal(resolveMap(app, { home }), written)
+  const [find, exclude] = [...text.matchAll(/```bash\n(.+)\n```/g)].map((match) => match[1])
+  assert.match(find, /map_cli\.mjs" "\$\{CLAUDE_PROJECT_DIR\}" --map-dir '\$\{user_config\.map_dir\}'$/)
+  assert.match(exclude, /--map-dir '\$\{user_config\.map_dir\}' --project --exclude$/)
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CLAUDE_'))), HOME: home }
+  const bash = (line, mapDir) => spawnSync('bash', ['-c', line.replaceAll('${CLAUDE_PLUGIN_ROOT}', ROOT).replaceAll('${CLAUDE_PROJECT_DIR}', app).replace('${user_config.map_dir}', mapDir)], { encoding: 'utf8', env })
+  for (const mapDir of ['', '${user_config.map_dir}']) {
+    const found = bash(find, mapDir)
+    assert.equal(found.status, 0, found.stderr)
+    assert.equal(found.stdout, `Map: ${written}\nTarget: ${written}\n`, `an empty or unsubstituted map_dir is the default folder (${mapDir})`)
+  }
+  mkdirSync(path.join(app, '.git'))
+  const excluded = bash(exclude, '')
+  assert.equal(excluded.status, 0, excluded.stderr)
+  assert.match(excluded.stdout, /^Target: .*app.\.claude.cc-tiers-map\.md$/m)
+  assert.match(readFileSync(path.join(app, '.git', 'info', 'exclude'), 'utf8'), /^\/\.claude\/cc-tiers-map\.md$/m)
+})
+
+test('the map skill says the map is an index: read it first, then only the files it points to', () => {
+  const text = readFileSync(path.join(ROOT, 'skills', 'map', 'SKILL.md'), 'utf8')
+  assert.ok(text.includes('The map is an index: read it first, then read only the files it points to that the task at hand needs.'))
 })

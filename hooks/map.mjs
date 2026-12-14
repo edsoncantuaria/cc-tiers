@@ -1,13 +1,17 @@
 /** Mapa do repositório: acha o arquivo do projeto, e nunca escreve. */
 
-import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
 const PROJECT_MAP = path.join('.claude', 'cc-tiers-map.md')
+// A entrada do `.git/info/exclude` leva `/` em qualquer sistema, ao contrário de PROJECT_MAP.
+export const MAP_IGNORE = '.claude/cc-tiers-map.md'
 // A linha Path fica no começo do arquivo: ler só o início poupa abrir mapas inteiros.
 const HEAD_BYTES = 2048
 const HEAD_LINES = 10
+// Um nome com quebra de linha ou caractere de controle chegaria ao resumo da sessão como linhas soltas.
+const UNSAFE_NAME_RE = /[\p{Cc}\u2028\u2029]/u
 // `Path: x`, `- Path: x`, `- **Path:** x` e `- **Path**: x`.
 const PATH_LINE_RE = /^\s*(?:[-*+]\s+)?(?:\*\*)?Path(?::\*\*|\*\*:|:)\s*(.+?)\s*$/
 
@@ -28,6 +32,15 @@ function declaredPath(head) {
     if (value) return /^`([^`]+)`/.exec(value)?.[1] ?? value
   }
   return ''
+}
+
+// Só arquivo regular se abre: openSync num FIFO sem escritor trava o hook. O stat segue o link e não abre.
+function isRegularFile(file) {
+  try {
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
 }
 
 function readHead(file) {
@@ -54,20 +67,34 @@ export function resolveMap(projectDir, { mapDir = '', home = homedir() } = {}) {
   const dir = mapsDirectory(mapDir, home)
   let names
   try {
-    names = readdirSync(dir).filter((name) => name.endsWith('.md')).sort()
+    names = readdirSync(dir)
+      .filter((name) => name.endsWith('.md') && !UNSAFE_NAME_RE.test(name))
+      .sort()
   } catch {
     return ''
   }
   const wanted = realOrResolved(projectDir)
+  const byName = `${path.basename(path.resolve(projectDir))}.md`
+  let named = ''
   for (const name of names) {
+    const file = path.join(dir, name)
+    if (!isRegularFile(file)) continue
     let declared = ''
     try {
-      declared = declaredPath(readHead(path.join(dir, name)))
+      declared = declaredPath(readHead(file))
     } catch {
       continue
     }
-    if (path.isAbsolute(declared) && realOrResolved(declared) === wanted) return path.join(dir, name)
+    if (path.isAbsolute(declared) && realOrResolved(declared) === wanted) return file
+    // O nome da pasta só vale para o mapa que não declara Path: quem declara outro diretório é de outro projeto.
+    if (name === byName && !declared) named = file
   }
-  const byName = `${path.basename(path.resolve(projectDir))}.md`
-  return names.includes(byName) ? path.join(dir, byName) : ''
+  return named
+}
+
+/** Onde o setup grava o mapa: o arquivo do projeto com `project`, senão `<pasta do projeto>.md` na pasta de mapas. */
+export function mapTarget(projectDir, { mapDir = '', home = homedir(), project = false } = {}) {
+  if (!projectDir) return ''
+  if (project) return path.resolve(projectDir, PROJECT_MAP)
+  return path.join(mapsDirectory(mapDir, home), `${path.basename(path.resolve(projectDir))}.md`)
 }
