@@ -378,9 +378,118 @@ test('session context states the limit and the cost gap', () => {
     ccCost: { installed: false },
   })
   assert.ok(text.includes('Max attempts per tier: 2.'))
-  assert.ok(text.includes('cc-tiers:worker'))
+  assert.ok(text.includes('Review policy: risky.'))
   assert.ok(text.includes('not present'))
   assert.ok(text.includes('cc-cost: not installed'))
+})
+
+const summaryOf = (routing, snapshot = {}) => tiers.formatSessionContext(routing, 'not present', { ccCost: { installed: false }, ...snapshot })
+const summaryLine = (text, label) => text.split('\n').find((row) => row.startsWith(label))
+
+test('the default session summary stays within 2,500 characters and opens by what the plugin does for the task', () => {
+  const text = summaryOf(defaultRouting(), { history: { version: 1, entries: [] }, map: '~/.claude/mapas/cc-tiers.md' })
+  assert.ok(text.length <= 2500, 'the summary is ' + text.length + ' characters')
+  assert.match(text.split('\n')[0], /^cc-tiers is active: research the version in use, write the criteria, implement, verify with the gate, review in a fresh context\./)
+  for (const label of ['Research:', 'Failure research:', 'Specify:', 'Verify:', 'Review policy:', 'Adaptive review:', 'Code review:', 'Max attempts per tier:', 'Effort ladder:', 'Classifier:', 'Hard start:', 'Writer:', 'Light path:', 'Profile:', 'Memory:', 'Telemetry:', 'Task budget:', 'Phrase lists:', 'Project routing file:', 'Repo map:']) {
+    assert.ok(summaryLine(text, label), label + ' has its line')
+  }
+  assert.ok(text.indexOf('Repo map:') > text.indexOf('Project routing file:'))
+  assert.equal(text.split('\n')[text.split('\n').indexOf(summaryLine(text, 'Project routing file:')) + 1].startsWith('Repo map:'), true, 'the map line follows the project file line')
+})
+
+test('every option keeps its line and shows its effective value when it is not the default', () => {
+  const cases = [
+    [{ research: 'off' }, 'Research:', 'Research: off.'],
+    [{ failure_research: 'off' }, 'Failure research:', 'Failure research: off.'],
+    [{ failure_research_max: 3 }, 'Failure research:', 'Failure research: on, up to 3 per task.'],
+    [{ specify: 'off' }, 'Specify:', 'Specify: off.'],
+    [{ verify: 'off' }, 'Verify:', 'Verify: off. Review evidence: on.'],
+    [{ review_evidence: 'off' }, 'Verify:', 'Verify: on (gate runs CC_TIERS_VERIFY commands; review needs evidence). Review evidence: off.'],
+    [{ review_policy: 'never' }, 'Review policy:', 'Review policy: never.'],
+    [{ review_policy: 'always' }, 'Review policy:', 'Review policy: always.'],
+    [{ adaptive_review: 'off' }, 'Adaptive review:', 'Adaptive review: off.'],
+    [{ code_review: 'off' }, 'Code review:', 'Code review: off.'],
+    [{ max_attempts: 3 }, 'Max attempts per tier:', 'Max attempts per tier: 3.'],
+    [{ classifier: 'local' }, 'Classifier:', 'Classifier: local.'],
+    [{ hard_start: 'sonnet' }, 'Hard start:', 'Hard start: sonnet.'],
+    [{ writer: 'opus' }, 'Writer:', 'Writer: opus.'],
+    [{ light_path: 'delegate' }, 'Light path:', 'Light path: delegate.'],
+    [{ light_path: 'off' }, 'Light path:', 'Light path: off.'],
+    [{ profile: 'quality' }, 'Profile:', 'Profile: quality. Up to 3 writer(s) at once.'],
+    [{ max_parallel: 2 }, 'Profile:', 'Profile: balanced. Up to 2 writer(s) at once.'],
+    [{ memory: 'off' }, 'Memory:', 'Memory: off.'],
+    [{ telemetry: 'off' }, 'Telemetry:', 'Telemetry: off.'],
+    [{ telemetry: 'reduced' }, 'Telemetry:', 'Telemetry: reduced.'],
+    [{ task_budget_usd: '2.5', task_budget_calls: 6, task_budget_minutes: 30, budget_warn_at: 90 }, 'Task budget:', 'Task budget: about $2.5 (estimated), 6 agent calls, 30 minutes per task, warning at 90%.'],
+    [{ task_budget_calls: 6 }, 'Task budget:', 'Task budget: 6 agent calls per task, warning at 80%.'],
+  ]
+  for (const [user, label, expected] of cases) assert.equal(summaryLine(summaryOf(defaultRouting(user)), label), expected, JSON.stringify(user))
+  assert.match(summaryLine(summaryOf(defaultRouting({ effort_ladder: 'off' })), 'Effort ladder:'), /^Effort ladder: off \(/)
+  assert.ok(summaryLine(summaryOf(defaultRouting()), 'Effort ladder:').startsWith('Effort ladder: on (haiku low -> medium, sonnet high -> xhigh, opus high -> xhigh).'))
+  assert.ok(summaryLine(summaryOf(defaultRouting(), { budget: { conserve: true, hits: ['5h 90%'] } }), 'Effort ladder:').includes('Budget routing is conserving, so effort stops at high.'))
+  for (const [today, mode] of [[0, 'opus'], [1, 'tiers']]) {
+    assert.equal(tiers.writerLine(defaultRouting({ writer: 'alternate' }), localNoon(today)), 'Writer: alternate (' + mode + ' today).')
+  }
+})
+
+test('the phrase lists print in full only when the project file or the extras change them', () => {
+  const defaults = tiers.loadJson(path.join(ROOT, 'config/routing.default.json'))
+  const labels = ['Haiku when', 'Haiku keywords', 'Sonnet when', 'Opus review when', 'Opus review keywords']
+  const shown = (text) => labels.filter((label) => summaryLine(text, label + ':'))
+  const pointer = 'config/routing.default.json'
+  const plain = summaryOf(tiers.mergeRouting(defaults))
+  assert.deepEqual(shown(plain), [])
+  assert.ok(plain.split('\n').includes('Phrase lists: defaults (' + pointer + ').'))
+  const same = summaryOf(tiers.mergeRouting(defaults, { tiers: { sonnet: { when: [...defaults.tiers.sonnet.when] } } }))
+  assert.deepEqual(shown(same), [], 'a list replaced by its own default content is still the default')
+
+  const trivial = summaryOf(tiers.mergeRouting(defaults, null, { trivial_extra: 'bump a version' }))
+  assert.deepEqual(shown(trivial), ['Haiku when'])
+  assert.equal(summaryLine(trivial, 'Haiku when:'), 'Haiku when: ' + [...defaults.tiers.haiku.when, 'bump a version'].join('; ') + '.')
+  assert.ok(trivial.split('\n').includes('Haiku keywords, Sonnet when, Opus review when, Opus review keywords: defaults (' + pointer + ').'))
+  assert.equal(trivial.includes('Phrase lists:'), false)
+
+  const risky = summaryOf(tiers.mergeRouting(defaults, null, { risky_extra: 'a billing export' }))
+  assert.deepEqual(shown(risky), ['Opus review when'])
+  assert.ok(summaryLine(risky, 'Opus review when:').endsWith('; a billing export.'))
+
+  const replaced = summaryOf(tiers.mergeRouting(defaults, { tiers: { sonnet: { when: ['only this'] }, opus: { reviewKeywords: ['wire', 'ledger'] } } }))
+  assert.deepEqual(shown(replaced), ['Sonnet when', 'Opus review keywords'])
+  assert.equal(summaryLine(replaced, 'Sonnet when:'), 'Sonnet when: only this.')
+  assert.equal(summaryLine(replaced, 'Opus review keywords:'), 'Opus review keywords: wire, ledger.')
+  assert.ok(replaced.split('\n').includes('Haiku when, Haiku keywords, Opus review when: defaults (' + pointer + ').'))
+
+  const everything = {}
+  for (const [tier, key] of [['haiku', 'when'], ['haiku', 'keywords'], ['sonnet', 'when'], ['opus', 'reviewWhen'], ['opus', 'reviewKeywords']]) (everything[tier] ||= {})[key] = ['x ' + key]
+  const all = summaryOf(tiers.mergeRouting(defaults, { tiers: everything }))
+  assert.deepEqual(shown(all), labels)
+  assert.equal(all.includes('defaults ('), false)
+})
+
+test('a transcript that holds the SessionStart text, old or new, tells that a session ran before', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-'))
+  try {
+    const routing = defaultRouting()
+    mkdirSync(path.join(dir, '.claude'), { recursive: true })
+    const ctx = { routing, projectDir: dir, dataDir: path.join(dir, 'data'), file: path.join(dir, 'data', 'session-s.json'), sessionId: 's', env: {} }
+    mkdirSync(ctx.dataDir, { recursive: true })
+    const stampWith = (additionalContext) => {
+      const transcript = path.join(dir, 't-' + Math.random().toString(36).slice(2) + '.jsonl')
+      const user = JSON.stringify({ type: 'user', message: { content: 'hi' } })
+      const start = additionalContext ? '\n' + JSON.stringify({ type: 'attachment', attachment: { hookName: 'SessionStart:startup', stdout: JSON.stringify({ hookSpecificOutput: { additionalContext } }) } }) : ''
+      writeFileSync(transcript, user + start + '\n')
+      rmSync(ctx.file, { force: true })
+      return tiers.withSession(ctx, { hook_event_name: 'Stop', transcript_path: transcript }, (state) => state.projectFile)
+    }
+    assert.equal(stampWith(''), 'unstamped', 'no SessionStart text: the session never ran')
+    const opening = summaryOf(routing).split('\n')[0]
+    assert.equal(stampWith(opening), 'lost', 'the new first line')
+    assert.equal(stampWith('cc-tiers routing is active.'), 'lost', 'the old first line, in sessions that are already open')
+    assert.equal(stampWith('cc-tiers is enabled. The session summary could not be built (Error). Defaults still apply.'), 'lost', 'the fallback')
+    assert.equal(stampWith('cc-tiers is enabled. The routing summary could not be built (Error). Defaults still apply.'), 'lost', 'the old fallback')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 function riskyRouting() {
@@ -2111,7 +2220,8 @@ test('the classifier header is refused unless the classifier is local', () => {
   assert.equal(local.classifier, 'local')
   assert.equal(tiers.checkDelegation(tiers.emptyState('s'), { subagent_type: 'cc-tiers:worker', prompt }, local).deny, '')
   assert.equal(defaultRouting({ classifier: 'gpt' }).classifier, 'haiku')
-  assert.ok(tiers.classifierLine(local).includes('CC_TIERS_CLASSIFY: skip'))
+  assert.equal(tiers.classifierLine(local), 'Classifier: local.')
+  assert.equal(tiers.classifierLine(defaultRouting()), 'Classifier: haiku.')
 })
 
 test('an API or network error is not counted as a failure', () => {
@@ -2242,8 +2352,9 @@ test('the light path flags a one-task trivial request only', () => {
   assert.equal(tiers.decideTier(opusPhrase, routing, { conserve: true }).because, 'budget')
   assert.equal(tiers.lightHint(opusPhrase, routing, { conserve: true }), '')
   const context = (user) => tiers.formatSessionContext(defaultRouting(user), 'not present', { ccCost: { installed: false } })
-  assert.ok(context({}).includes('When a request is one small change, cc-tiers says so too'))
-  assert.ok(context({ light_path: 'delegate' }).includes('When a request is one small change: one cc-tiers:implementer call'))
+  assert.ok(context({}).split('\n').includes('Light path: inline.'))
+  assert.ok(context({ light_path: 'delegate' }).split('\n').includes('Light path: delegate.'))
+  assert.ok(context({ light_path: 'off' }).split('\n').includes('Light path: off.'))
 })
 
 test('every light-path note tells the session to answer a request that only asks for an answer', () => {
@@ -2709,8 +2820,8 @@ test('research is a /config and project option', () => {
   assert.equal(option.default, 'on')
   assert.ok(option.description.includes('none - <reason>'))
   const text = tiers.formatSessionContext(tiers.mergeRouting(defaults), 'not present', { ccCost: { installed: false } })
-  assert.ok(text.includes('Research: on'))
-  assert.ok(text.indexOf('Research: on') > text.indexOf('Classifier:'))
+  assert.ok(text.split('\n').includes('Research: on.'))
+  assert.ok(tiers.formatSessionContext(tiers.mergeRouting(defaults, null, { research: 'off' }), 'not present', { ccCost: { installed: false } }).split('\n').includes('Research: off.'))
   assert.equal(tiers.ROLES.researcher, 'sonnet')
   assert.equal(tiers.SCOPED.researcher, 'cc-tiers:researcher')
   for (const roles of [tiers.WRITER_ROLES, tiers.REVIEW_ROLES, tiers.SESSION_ROLES]) assert.equal(roles.has('researcher'), false)
@@ -4018,8 +4129,8 @@ test('the session summary says failure research is on with its cap, or off', () 
   assert.ok(on.includes('Failure research: on, up to 1 per task.'))
   assert.ok(on.indexOf('Failure research: on') > on.indexOf('Research: on'))
   assert.ok(summary({ failure_research_max: 3 }).includes('Failure research: on, up to 3 per task.'))
-  assert.ok(summary({ failure_research: 'off' }).includes('Failure research: off. A failure note never asks for a web search.'))
-  assert.ok(summary({ failure_research_max: 0 }).includes('Failure research: off. A failure note never asks for a web search.'))
+  assert.ok(summary({ failure_research: 'off' }).split('\n').includes('Failure research: off.'))
+  assert.ok(summary({ failure_research_max: 0 }).split('\n').includes('Failure research: off.'))
 })
 
 test('the orchestrator, dispatcher and tiers skill list both failure research options', () => {
@@ -4489,7 +4600,7 @@ test('a researcher report saves its references, and the next researcher gets the
 
     writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"node_modules/react-query":{"version":"5.0.1"}}}')
     assert.equal(researcher('Research react query cache keys for the orders list.').input, null, 'a changed lock makes the library reference stale')
-    assert.match(tiers.policyLines(routing).join('\n'), /the researcher gets matching reference notes/)
+    assert.ok(tiers.policyLines(routing).includes('Memory: on.'))
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -4779,8 +4890,8 @@ test('adaptive_review is on by default, comes from /config env, and the session 
   const env = tiers.userFromEnv({ CLAUDE_PLUGIN_OPTION_ADAPTIVE_REVIEW: 'off' })
   assert.equal(env.adaptive_review, 'off')
   assert.equal(tiers.mergeRouting(tiers.loadJson(path.join(ROOT, 'config/routing.default.json')), null, env).adaptiveReview, false)
-  assert.match(tiers.policyLines(defaultRouting()).join('\n'), /Adaptive review: on\. Under review_policy risky or cheap, a Haiku or Sonnet pass finishes without review when its risk is low/)
-  const off = tiers.policyLines(defaultRouting({ adaptive_review: 'off' })).join('\n')
+  assert.match(tiers.reviewLines(defaultRouting()).join('\n'), /Adaptive review: on \(under review_policy risky or cheap, a first Haiku or Sonnet pass finishes without review when its risk is low/)
+  const off = tiers.reviewLines(defaultRouting({ adaptive_review: 'off' })).join('\n')
   assert.match(off, /Adaptive review: off\./)
   assert.doesNotMatch(off, /finishes without review/)
 })

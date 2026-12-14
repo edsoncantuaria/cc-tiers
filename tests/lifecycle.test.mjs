@@ -171,7 +171,7 @@ test('a session from start to Stop: delegation, a writer pass, a review rejectio
     const pass = report().replace('CC_TIERS_REVIEW: skip\n', 'CC_TIERS_CRITERION: C1 pass - the slot is freed, shown by the probe\n')
     const s = session(dir, env, { project })
 
-    assert.match(said(s.start()), /cc-tiers routing is active/)
+    assert.match(said(s.start()), /^cc-tiers is active: /)
 
     // The delegation is checked and passes; the writer's pass is gated and sent to review.
     const delegated = JSON.parse(s.before('implementer', WRITER_PROMPT).stdout)

@@ -21,7 +21,7 @@ import { resolveMap } from './map.mjs'
 function fallback(error) {
   return hookOutput(
     'SessionStart',
-    'cc-tiers is enabled. The routing summary could not be built ' +
+    'cc-tiers is enabled. The session summary could not be built ' +
       `(${error?.name || 'Error'}). Defaults still apply: max attempts per tier is 2, ` +
       'review policy is cheap, escalation is haiku then sonnet then opus.',
   )

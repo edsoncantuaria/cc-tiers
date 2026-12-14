@@ -208,9 +208,8 @@ test('session prompts and hook messages name the Bash heredoc as the way to mark
   }
   const routing = routingWith({ specify: 'off' })
   const context = tiers.formatSessionContext(routing, 'none', {})
-  assert.match(context, /At the Opus ceiling, .*CC_TIERS_ATTEMPT/)
-  assert.match(context, /Light path: inline.*CC_TIERS_ATTEMPT/)
-  assert.match(tiers.hardStartLine(routing), /CC_TIERS_ATTEMPT/)
+  assert.doesNotMatch(context, /CC_TIERS_ATTEMPT/, 'the heredoc rule lives in the session prompts, not in the summary')
+  assert.equal(tiers.hardStartLine(routing), 'Hard start: opus.')
   const refused = delegate(tiers.emptyState('s'), routingWith({ writer: 'opus', research: 'off', specify: 'off' }), 'implementer', 'CC_TIERS_TASK: paging\nAdd pagination to src/users.js')
   assert.match(refused.deny, /writer mode is opus.*CC_TIERS_ATTEMPT/)
   assert.match(tiers.lightHint('Add pagination to GET /users', routing), /CC_TIERS_ATTEMPT/)

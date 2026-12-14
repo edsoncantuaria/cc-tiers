@@ -57,10 +57,8 @@ test('config: a profile moves derived knobs only; /config values still win', () 
   assert.equal(routingWith({ memory: 'off', telemetry: 'reduced' }).memory, false)
   assert.equal(routingWith({ telemetry: 'reduced' }).telemetry, 'reduced')
   assert.deepEqual(routingWith({ task_budget_usd: '2.5', task_budget_calls: 6, budget_warn_at: 90 }).taskBudget, { usd: 2.5, calls: 6, minutes: 0, warnAt: 0.9 })
-  for (const name of ['balanced', 'quality', 'budget', 'fast']) {
-    const lines = tiers.policyLines(routingWith({ profile: name })).join('\n')
-    assert.match(lines, new RegExp(`Profile: ${name}`))
-    assert.match(lines, /critical task keeps its reinforced checks/)
+  for (const [name, writers] of [['balanced', 4], ['quality', 3], ['budget', 2], ['fast', 6]]) {
+    assert.ok(tiers.policyLines(routingWith({ profile: name })).includes(`Profile: ${name}. Up to ${writers} writer(s) at once.`), name)
   }
 })
 
