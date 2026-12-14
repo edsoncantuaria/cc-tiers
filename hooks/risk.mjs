@@ -74,7 +74,7 @@ function pathWords(file) {
 }
 
 /** 'sure' para `.env` ou palavra sensível sem dúvida, 'ambiguous' só com palavra ambígua, '' sem nenhuma. */
-function pathSensitivity(file) {
+export function pathSensitivity(file) {
   if (ENV_FILE_RE.test(baseName(file))) return 'sure'
   const words = pathWords(file)
   if (words.some((word) => SENSITIVE_WORDS.has(word))) return 'sure'

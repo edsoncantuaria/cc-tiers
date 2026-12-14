@@ -31,7 +31,7 @@ import { checkParallel, declaredFiles, overlaps, pruneActive, registerActive, re
 import { availableChecks, parseProfile, profileSettings, readScripts, reviewRequired, selectChecks } from './policy.mjs'
 import { readHookErrors, recordHookError, taskOf } from './integrity.mjs'
 import { clip } from './redact.mjs'
-import { AMBIGUOUS_PATH_FACTOR, KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, riskRank, testsAvailableIn } from './risk.mjs'
+import { AMBIGUOUS_PATH_FACTOR, KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, pathSensitivity, riskRank, testsAvailableIn } from './risk.mjs'
 import { parseTelemetry, recordEvent, telemetryPath } from './telemetry.mjs'
 import { PROJECT_FILE, attemptChanges, git, outOfScope, sensitiveFiles, treeFingerprint, validateState, workspaceSnapshot } from './workspace.mjs'
 import { findingsNote, fold, gateFailure, gateMessage, isBlocking, judgeFindings, parseFindings, parseVerify, reviewMessage, runGate } from './verify.mjs'
@@ -557,7 +557,11 @@ function namesOnlyOrdinaryFiles(text, projectDir) {
  * false without a keyword, or when CC_TIERS_RISK: none (with a reason) waives it.
  */
 export function keywordRisk(text, routing, projectDir = '') {
-  if (RISK_NONE_RE.test(parseHeaders(text).RISK || '') || !matchesReview(text, routing, { skipFences: true })) return false
+  if (RISK_NONE_RE.test(parseHeaders(text).RISK || '')) return false
+  // A palavra ambígua do próprio caminho (`src/schema.sql`) não é o segundo sinal que o confirma.
+  const ambiguous = [...declaredFiles(parseHeaders(text), stripHeaders(text), projectDir).files, ...extractFiles(stripHeaders(text), 40, projectDir)].filter((file) => pathSensitivity(file) === 'ambiguous')
+  const spoken = ambiguous.reduce((rest, file) => rest.replaceAll(file, ' '), text)
+  if (!matchesReview(spoken, routing, { skipFences: true })) return false
   return namesOnlyOrdinaryFiles(text, projectDir) ? 'text' : true
 }
 
@@ -1671,7 +1675,11 @@ export function applyEvent(state, event, routing) {
   }
 
   // Só um relatório contado do escritor substitui o passe adiado: ele adia de novo se ainda se qualificar.
-  if (!REVIEW_ROLES.has(role) && state.deferred) delete state.deferred[task]
+  if (!REVIEW_ROLES.has(role) && own(state.deferred, task)) {
+    // O escritor retomado por SendMessage não passa pela delegação: a reprovação do final-gate é contada aqui.
+    const reopened = reopenDeferred(state, task, routing, { prompt: stripBriefs(event.prompt || ''), projectDir: '' })
+    if (reopened) queueNote(state, reopened)
+  }
   let current = own(tasks, task)
   if (!current || typeof current !== 'object') current = { tier, failures: [], carried: [] }
   // final-gate has no writer attempt to supersede its rejection, so a passing review launched after it is a fresh look at the diff; one launched before it saw the rejected diff.
@@ -4392,6 +4400,8 @@ export function finalGateReminder(state) {
   if (Object.keys(state.active || {}).length || (state.awaiting || []).length || agents.some(agentRuns)) return ''
   if (Object.values(state.background || {}).some((launch) => REVIEW_ROLES.has(launch?.role) && awaitsVerdict(state, launch))) return ''
   if (Object.keys(state.tasks || {}).some((task) => task !== FINAL_GATE && own(state.log, task)?.status !== 'stopped')) return ''
+  // A tarefa que parou por falta de pesquisa não tem contador, mas segue aberta no registro.
+  if (Object.entries(state.log || {}).some(([task, entry]) => task !== FINAL_GATE && entry?.status === 'open')) return ''
   const key = deferred.join(',')
   if (state.deferredReminded === key) return ''
   state.deferredReminded = key
