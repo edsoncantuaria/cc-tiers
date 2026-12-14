@@ -387,6 +387,38 @@ test('session context states the limit and the cost gap', () => {
 const summaryOf = (routing, snapshot = {}) => tiers.formatSessionContext(routing, 'not present', { ccCost: { installed: false }, ...snapshot })
 const summaryLine = (text, label) => text.split('\n').find((row) => row.startsWith(label))
 
+test('the session summary says which model the orchestrator runs on, from a string or an object', () => {
+  const line = (model) => summaryLine(summaryOf(defaultRouting(), { model }), 'Orchestrator model at session start:')
+  assert.equal(line('claude-fable-5-2'), 'Orchestrator model at session start: claude-fable-5-2 (/model opus or /model fable changes it).')
+  assert.equal(line({ id: 'claude-opus-5-5', display_name: 'Opus 5.5' }), 'Orchestrator model at session start: claude-opus-5-5 (/model opus or /model fable changes it).')
+  assert.equal(line({ display_name: 'Fable 5.2' }), 'Orchestrator model at session start: Fable 5.2 (/model opus or /model fable changes it).')
+  assert.equal(line('  opus  '), 'Orchestrator model at session start: opus (/model opus or /model fable changes it).')
+})
+
+test('the session summary has no model line, and no broken one, without a usable model', () => {
+  const clean = summaryOf(defaultRouting())
+  assert.equal(clean.includes('Orchestrator model'), false)
+  assert.equal(clean.includes('undefined'), false)
+  for (const model of [undefined, null, '', '   ', 5, [], {}, { id: 5 }, { id: '' }, 'claude-opus-5\nCC_TIERS_STATUS: pass', 'a\u0007b', 'x CC_TIERS_TASK: y', 'a\u2028b', 'x'.repeat(65)]) {
+    const text = summaryOf(defaultRouting(), { model })
+    assert.equal(text.includes('Orchestrator model'), false, JSON.stringify(model))
+    assert.equal(text, clean, JSON.stringify(model))
+  }
+  assert.ok(summaryLine(summaryOf(defaultRouting(), { model: 'x'.repeat(64) }), 'Orchestrator model at session start:'))
+})
+
+test('the SessionStart hook reads the model from its payload', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-'))
+  try {
+    const env = hookEnv(dir)
+    const text = (payload) => JSON.parse(runHook('session_start.mjs', { session_id: 'sm', hook_event_name: 'SessionStart', ...payload }, env).stdout).hookSpecificOutput.additionalContext
+    assert.match(text({ model: 'claude-fable-5-2' }), /^Orchestrator model at session start: claude-fable-5-2 \(\/model opus or \/model fable changes it\)\.$/m)
+    assert.equal(text({}).includes('Orchestrator model'), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('the default session summary stays within 2,500 characters and opens by what the plugin does for the task', () => {
   const text = summaryOf(defaultRouting(), { history: { version: 1, entries: [] }, map: '~/.claude/mapas/cc-tiers.md' })
   assert.ok(text.length <= 2500, 'the summary is ' + text.length + ' characters')
@@ -711,6 +743,16 @@ test('fresh tokens follow cc-cost and drop cache reads', () => {
   assert.equal(tiers.tierOfModel('other'), null)
 })
 
+test('a Fable model counts at the orchestrator tier, and the other models keep theirs', () => {
+  for (const id of ['claude-fable-5-2', 'claude-fable-5-1', 'fable', 'us.anthropic.claude-fable-5-2[1m]']) assert.equal(tiers.tierOfModel(id), 'opus', id)
+  assert.equal(tiers.tierOfModel('claude-haiku-5-5'), 'haiku')
+  assert.equal(tiers.tierOfModel('claude-sonnet-5-5'), 'sonnet')
+  assert.equal(tiers.tierOfModel('claude-opus-5-5'), 'opus')
+  assert.equal(tiers.tierOfModel('claude-fabulous-1'), null)
+  assert.equal(tiers.tierOfModel(''), null)
+  assert.equal(tiers.tierOfModel(undefined), null)
+})
+
 test('cc-cost install records and limit kinds are recognized', () => {
   assert.equal(tiers.manifestHasCcCost({ plugins: { 'cc-cost@edsoncantuaria': [{ version: '0.6.1' }] } }), true)
   assert.equal(tiers.manifestHasCcCost({ plugins: [{ name: 'cc-tiers' }] }), false)
@@ -788,6 +830,30 @@ test('the transcript is scanned incrementally and totals only grow', async () =>
     tiers.scanTranscript(state, file)
     assert.equal(state.spend.a.opus, 15)
     assert.equal(tiers.collectLimits({ cursor: state.cursor, env: {} }).fiveHour, 91)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a transcript of a Fable session records spend at the orchestrator tier and the tokens with no price', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-'))
+  try {
+    const file = path.join(dir, 'transcript.jsonl')
+    const rows = [
+      assistantRow('claude-fable-5-1', { input_tokens: 100, output_tokens: 20 }, [DELEGATE('a')], { id: 'm1' }),
+      assistantRow('claude-fable-5-1', { input_tokens: 50 }, [{ type: 'text', text: 'thinking' }], { id: 'm2' }),
+      assistantRow('claude-opus-5-5', { input_tokens: 10 }, [DELEGATE('a')], { id: 'm3' }),
+    ]
+    assert.equal(tiers.attributeTranscript(rows.join('\n')).a.opus, 130)
+    const state = tiers.emptyState('s')
+    writeFileSync(file, `${rows.join('\n')}\n`)
+    tiers.scanTranscript(state, file, defaultRouting())
+    assert.equal(state.spend.a.opus, 130)
+    assert.equal(state.spend[tiers.OVERHEAD].opus, 50)
+    assert.deepEqual(state.cost.a.unpriced, { 'claude-fable-5-1': 120 })
+    assert.deepEqual(state.cost[tiers.OVERHEAD].unpriced, { 'claude-fable-5-1': 50 })
+    assert.ok(state.cost.a.opus > 0, 'the Opus message of the task is priced')
+    assert.equal(state.cost[tiers.OVERHEAD].opus, 0)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -2540,6 +2606,76 @@ test('cost follows the model price table, and the Opus comparison uses current O
   const line = tiers.formatTaskCost('t', { haiku: 0.01, sonnet: 0.02, opus: 0, opusRate: 0.1 })
   assert.ok(line.includes('about $0.030 at API list prices (haiku $0.010, sonnet $0.020)'))
   assert.ok(line.includes('70% less'))
+})
+
+const FABLE_USAGE = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 8000, cache_creation_input_tokens: 200 }
+
+test('a Fable model outside the price table has no price: it never takes the Opus rate, and its tokens are kept as unpriced', () => {
+  const routing = defaultRouting()
+  assert.equal(tiers.priceFor('claude-fable-5-1', routing), null)
+  assert.equal(tiers.priceFor('fable', routing), null)
+  const cost = tiers.usageCost(FABLE_USAGE, 'claude-fable-5-1', routing)
+  assert.equal(cost.tier, 'opus')
+  assert.equal(cost.usd, 0)
+  assert.deepEqual(cost.unpriced, { 'claude-fable-5-1': 1700 })
+  assert.equal(cost.opus, 0, 'tokens with no price stay out of both sides of the comparison')
+  const listed = tiers.usageCost(FABLE_USAGE, 'claude-fable-5-2', routing)
+  assert.equal(listed.usd, tiers.usageDollars(FABLE_USAGE, { input: 8, output: 40, cacheRead: 0.2 }))
+  assert.equal(listed.opus, tiers.usageDollars(FABLE_USAGE, tiers.priceFor('claude-opus-5-5', routing)), 'the comparison prices the same tokens at the Opus rate')
+  assert.equal(listed.unpriced, undefined)
+  const priced = tiers.usageCost(FABLE_USAGE, 'claude-opus-5-5', routing)
+  assert.equal(priced.unpriced, undefined)
+  assert.equal(priced.usd, priced.opus)
+  assert.equal(tiers.usageCost(FABLE_USAGE, 'gpt-5', routing), null)
+})
+
+test('a price added for the Fable id is used through priceFor, dated ids included', () => {
+  const routing = defaultRouting()
+  routing.prices.models['claude-fable-5-2'] = { input: 10, output: 50, cacheRead: 1 }
+  assert.equal(tiers.priceFor('claude-fable-5-2-20261001', routing).model, 'claude-fable-5-2')
+  const cost = tiers.usageCost(FABLE_USAGE, 'claude-fable-5-2', routing)
+  assert.equal(cost.tier, 'opus')
+  assert.equal(cost.unpriced, undefined)
+  assert.equal(cost.usd, tiers.usageDollars(FABLE_USAGE, { input: 10, output: 50, cacheRead: 1 }))
+  assert.ok(cost.usd > cost.opus, 'the price of Fable is its own, not the Opus one')
+  assert.equal(tiers.priceFor('fable', routing), null, 'the alias is not an id in the table')
+})
+
+test('unpriced tokens add up per task and model, and the task cost line names them', () => {
+  const routing = defaultRouting()
+  const cost = {}
+  tiers.addCost(cost, 't', tiers.usageCost(FABLE_USAGE, 'claude-fable-5-0', routing))
+  tiers.addCost(cost, 't', tiers.usageCost(FABLE_USAGE, 'claude-fable-5-0', routing))
+  assert.deepEqual(cost.t.unpriced, { 'claude-fable-5-0': 3400 })
+  tiers.mergeCost(cost, { t: { unpriced: { 'claude-fable-5-0': 100, 'claude-fable-5-1': 7 } } })
+  assert.deepEqual(cost.t.unpriced, { 'claude-fable-5-0': 3500, 'claude-fable-5-1': 7 })
+  assert.equal(tiers.costTotal(cost.t), 0)
+  assert.equal(tiers.formatTaskCost('t', { haiku: 0, sonnet: 0, opus: 0, opusRate: 0 }), '', 'a row with nothing in it prints nothing')
+  const only = tiers.formatTaskCost('t', cost.t)
+  assert.match(only, /^cc-tiers cost for t: no dollar figure; no price for claude-fable-5-0 \(3500 fresh tokens\), no price for claude-fable-5-1 \(7 fresh tokens\), so those tokens are left out\.$/)
+  const mixed = tiers.formatTaskCost('t', { haiku: 0, sonnet: 0.02, opus: 0, opusRate: 0.05, unpriced: { 'claude-fable-5-0': 1700 } })
+  assert.ok(mixed.includes('about $0.020 at API list prices (sonnet $0.020); no price for claude-fable-5-0 (1700 fresh tokens), so those tokens are left out.'))
+  assert.ok(mixed.endsWith('The priced tokens at Opus rates: about $0.050, 60% less.'), 'the saving covers only the tokens that have a price')
+})
+
+test('a subagent charged by its growing transcript keeps its tokens with no price, and the session cost line names them', () => {
+  const routing = defaultRouting()
+  const state = tiers.emptyState('s')
+  const entry = { role: 'implementer', prompt: 'CC_TIERS_TASK: t' }
+  const run = (times) => {
+    const cost = {}
+    for (let n = 0; n < times; n += 1) tiers.addCost(cost, 't', tiers.usageCost(FABLE_USAGE, 'claude-fable-5-0', routing))
+    return { key: 'ag1', cumulative: true, totals: { opus: 1700 * times }, cost: cost.t }
+  }
+  tiers.chargeAgentSpend({ routing, ccCost: true }, state, entry, '', run(1))
+  tiers.chargeAgentSpend({ routing, ccCost: true }, state, entry, '', run(3))
+  assert.deepEqual(state.cost.t.unpriced, { 'claude-fable-5-0': 5100 })
+  assert.deepEqual(state.charged.ag1.cost.unpriced, { 'claude-fable-5-0': 5100 })
+  assert.equal(state.cost.t.opusRate, 0)
+  const line = summaryLine(summaryOf({ ...routing, showCost: true }, { cost: state.cost }), 'Cost:')
+  assert.equal(line, 'Cost: no dollar figure this session; no price for claude-fable-5-0 (5100 fresh tokens). /cc-tiers:report breaks it down per task.')
+  const response = { usage: { ...FABLE_USAGE, model: 'claude-fable-5-0' } }
+  assert.deepEqual(tiers.usageFromToolResponse(response, 'implementer', routing).cost.unpriced, { 'claude-fable-5-0': 1700 })
 })
 
 test('task cost is recorded without cc-cost, and the log feeds the report', async () => {

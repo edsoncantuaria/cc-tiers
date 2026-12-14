@@ -158,6 +158,17 @@ test('/cc-tiers:report prints the criteria table of each finished task, from the
   assert.equal(renderReport([{ ...state, completions: {} }]).includes('cc-tiers criteria for'), false)
 })
 
+test('/cc-tiers:report says which models had no price and leaves their tokens out of the cost', () => {
+  const entry = { tiers: ['opus'], attempts: 1, escalations: 0, status: 'done' }
+  const state = (unpriced, opusRate) => ({ log: { paging: entry }, cost: { paging: { haiku: 0, sonnet: 0, opus: 0, opusRate, unpriced }, [tiers.OVERHEAD]: { haiku: 0, sonnet: 0, opus: 0, opusRate: 0.01, unpriced: { 'claude-fable-5-2': 5 } } }, spend: {} })
+  const shown = renderReport([state({ 'claude-fable-5-2': 1200 }, 0.5), state({ 'claude-fable-5-2': 300 }, 0.25)])
+  assert.ok(shown.includes('paging: no price for claude-fable-5-2 (1500 fresh tokens); those tokens are not in its cost.'))
+  assert.ok(shown.includes(`${tiers.OVERHEAD}: no price for claude-fable-5-2 (10 fresh tokens); those tokens are not in its cost.`))
+  assert.match(shown, /\| paging \| opus \| 1 \| 0 \| — \| — \| — \| done \| \$0\.0000 \| \$0\.750 \|/)
+  const priced = renderReport([{ log: { paging: entry }, cost: { paging: { haiku: 0, sonnet: 0.02, opus: 0, opusRate: 0.5 } }, spend: {} }])
+  assert.equal(priced.includes('no price'), false)
+})
+
 test('the three session prompts say the same about what to quote: the completion line, and the table from /cc-tiers:report', () => {
   const paragraphs = ['agents/orchestrator.md', 'agents/dispatcher.md', 'skills/tiers/SKILL.md'].map((file) =>
     readFileSync(path.join(ROOT, file), 'utf8').split('\n').filter((line) => /^When the hook delivered `cc-tiers completion:|^The hook text carries no criteria table/.test(line)),

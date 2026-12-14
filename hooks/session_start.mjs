@@ -45,6 +45,7 @@ function main() {
       openWork: openWork(state),
       projectAllow: projectAllowInEffect(ctx, state),
       map,
+      model: payload.model,
     }),
   }))
   const body = pending ? `${text}\n\n${pending}` : text

@@ -1013,6 +1013,15 @@ function phraseListLines(routing) {
   return lines
 }
 
+const MAX_MODEL_NAME = 64
+
+/** O modelo do orquestrador no payload do SessionStart (id em texto, ou objeto com id ou nome); vazio se faltar, for longo, tiver caractere de controle ou CC_TIERS_ (injetaria texto no bloco de contexto). */
+function sessionModelName(model) {
+  const name = typeof model === 'string' ? model : model?.id ?? model?.display_name
+  const text = typeof name === 'string' ? name.trim() : ''
+  return text.length > MAX_MODEL_NAME || /[\p{Cc}\p{Cf}\u2028\u2029]|CC_TIERS_/iu.test(text) ? '' : text
+}
+
 export function formatSessionContext(routing, projectNote, snapshot = {}) {
   const lines = [
     "cc-tiers is active: research the version in use, write the criteria, implement, verify with the gate, review in a fresh context. The rules are in the orchestrator prompt, or in the cc-tiers:tiers skill when this session is not the orchestrator; this note holds only this session's values.",
@@ -1032,6 +1041,8 @@ export function formatSessionContext(routing, projectNote, snapshot = {}) {
     `Project routing file: ${projectNote}.`,
   ]
   if (routing.commentLanguage) lines.push(`Comment language: ${routing.commentLanguage}.`)
+  const model = sessionModelName(snapshot.model)
+  if (model) lines.push(`Orchestrator model at session start: ${model} (/model opus or /model fable changes it).`)
   if (snapshot.map !== undefined) lines.push(mapLine(snapshot.map))
   if (snapshot.projectAllow?.length) lines.push(`Project verifyAllow in effect (.claude/cc-tiers.json, unchanged since this session began): ${snapshot.projectAllow.map((entry) => entry.join(' ')).join(', ')}.`)
   if (routing.notes?.length) lines.push(`Config notes: ${routing.notes.join(' ')}`)
@@ -1118,6 +1129,8 @@ export function costSummary(cost) {
 
 function costLine(cost) {
   const { total, opus, saved } = costSummary(cost)
+  const unpriced = Object.values(cost || {}).map(unpricedNote).filter(Boolean).join(', ')
+  if (!total && unpriced) return `Cost: no dollar figure this session; ${unpriced}. /cc-tiers:report breaks it down per task.`
   if (!total) {
     return 'Cost: estimated at Anthropic API list prices for each finished task, next to the same tokens at Opus rates. Nothing recorded yet this session. Subscription plans are not billed this way; it is a comparison.'
   }
@@ -3102,7 +3115,8 @@ export function priceFor(model, routing) {
     if ((id === key || id.startsWith(`${key}-`)) && key.length > best.length) best = key
   }
   if (!best) {
-    const tier = tierOfModel(id)
+    // Fable conta no nível opus, mas não tem tarifa de família: sem entrada própria em prices.models fica sem preço.
+    const tier = isFable(id) ? null : tierOfModel(id)
     best = tier ? prices.families?.[tier] || '' : ''
   }
   const entry = prices.models[best]
@@ -3138,9 +3152,19 @@ export function usageDollars(usage, price) {
 export function usageCost(usage, model, routing) {
   const price = priceFor(model, routing)
   const tier = tierOfModel(model)
-  if (!price || !tier) return null
   const opusPrice = priceFor(routing.prices?.families?.opus || 'claude-opus', routing)
+  if (!tier || !(price || opusPrice)) return null
+  // Sem preço do modelo, os tokens dele vão em `unpriced` e ficam fora dos dois lados da comparação, que segue sendo dos mesmos tokens.
+  if (!price) return { tier, usd: 0, opus: 0, unpriced: { [normalizeModel(model)]: freshTokens(usage) } }
   return { tier, usd: usageDollars(usage, price), opus: usageDollars(usage, opusPrice) }
+}
+
+/** Soma à linha de custo os tokens fresh de modelos sem preço, por modelo. */
+function addUnpriced(row, unpriced) {
+  for (const [model, tokens] of Object.entries(unpriced || {})) {
+    if (!(Number(tokens) > 0)) continue
+    row.unpriced = { ...row.unpriced, [model]: (Number(row.unpriced?.[model]) || 0) + (Number(tokens) || 0) }
+  }
 }
 
 export function addCost(cost, task, entry) {
@@ -3148,6 +3172,7 @@ export function addCost(cost, task, entry) {
   const current = own(cost, task) || { haiku: 0, sonnet: 0, opus: 0, opusRate: 0 }
   current[entry.tier] = (Number(current[entry.tier]) || 0) + (Number(entry.usd) || 0)
   current.opusRate = (Number(current.opusRate) || 0) + (Number(entry.opus) || 0)
+  addUnpriced(current, entry.unpriced)
   cost[task] = current
   return cost
 }
@@ -3156,6 +3181,7 @@ export function mergeCost(target, delta) {
   for (const [task, row] of Object.entries(delta || {})) {
     const current = own(target, task) || { haiku: 0, sonnet: 0, opus: 0, opusRate: 0 }
     for (const key of [...TIERS, 'opusRate']) current[key] = (Number(current[key]) || 0) + (Number(row?.[key]) || 0)
+    addUnpriced(current, row?.unpriced)
     target[task] = current
   }
   return target
@@ -3165,23 +3191,32 @@ export function costTotal(row) {
   return TIERS.reduce((sum, tier) => sum + (Number(row?.[tier]) || 0), 0)
 }
 
+/** Os modelos sem preço da linha de custo, como `no price for <modelo> (N fresh tokens)`; vazio quando todos têm preço. */
+export function unpricedNote(row) {
+  return Object.entries(row?.unpriced || {}).filter(([, tokens]) => Number(tokens) > 0).map(([model, tokens]) => `no price for ${model} (${tokens} fresh tokens)`).join(', ')
+}
+
 export function formatTaskCost(task, row) {
   const total = costTotal(row)
-  if (!total) return ''
+  const unpriced = unpricedNote(row)
+  if (!total && !unpriced) return ''
   const parts = TIERS.filter((tier) => Number(row[tier]) > 0).map((tier) => `${tier} ${dollars(row[tier])}`)
   const opus = Number(row.opusRate) || 0
   const saved = opus > total ? `, ${Math.round((1 - total / opus) * 100)}% less` : ''
-  return (
-    `cc-tiers cost for ${task}: about ${dollars(total)} at API list prices (${parts.join(', ')}). ` +
-    `The same tokens at Opus rates: about ${dollars(opus)}${saved}.`
-  )
+  const priced = total ? `about ${dollars(total)} at API list prices (${parts.join(', ')})` : 'no dollar figure'
+  const missing = unpriced ? `; ${unpriced}, so those tokens are left out` : ''
+  const compared = total ? ` The ${unpriced ? 'priced' : 'same'} tokens at Opus rates: about ${dollars(opus)}${saved}.` : ''
+  return `cc-tiers cost for ${task}: ${priced}${missing}.${compared}`
 }
 
+const isFable = (id) => id.includes('fable')
+
+/** Haiku, sonnet e opus pelo nome; um modelo Fable conta no nível do orquestrador, `opus`. */
 export function tierOfModel(model) {
   const id = String(model || '').toLowerCase()
   if (id.includes('haiku')) return 'haiku'
   if (id.includes('sonnet')) return 'sonnet'
-  if (id.includes('opus')) return 'opus'
+  if (id.includes('opus') || isFable(id)) return 'opus'
   return null
 }
 
@@ -3683,7 +3718,7 @@ export function usageFromToolResponse(response, role, routing = null) {
   const tier = tierOfModel(model) || ROLES[role] || null
   if (!tier) return null
   const found = routing ? usageCost(response.usage, model || tier, routing) : null
-  const cost = found ? { [tier]: found.usd, opusRate: found.opus } : null
+  const cost = found ? { [tier]: found.usd, opusRate: found.opus, ...(found.unpriced && { unpriced: found.unpriced }) } : null
   return { tier, tokens: amount, cost }
 }
 
@@ -4577,14 +4612,14 @@ export function takeBriefs(state) {
 }
 
 /** Por chave, o maior valor entre duas leituras: uma leitura menor (transcript ausente) não baixa a base. */
-const highest = (now, was) => (now && was ? Object.fromEntries(Object.entries(now).map(([key, value]) => [key, Math.max(value, Number(was[key]) || 0)])) : now || was || null)
+const highest = (now, was) => (now && was ? Object.fromEntries(Object.entries(now).map(([key, value]) => [key, value && typeof value === 'object' ? highest(value, was[key]) : Math.max(value, Number(was[key]) || 0)])) : now || was || null)
 
 /** O que o transcript do agente cresceu desde a última cobrança; agente já cobrado sem base só ganha a base, para errar para menos. */
 function sinceLastCharge(state, { key, totals, cost }, known) {
   const before = own(state.charged, key)
   registerAgent(state, key, { totals: highest(totals, before?.totals), cost: highest(cost, before?.cost) }, 'charged')
   if (known && !before) return {}
-  const grew = (now, was) => now && Object.fromEntries(Object.entries(now).map(([name, value]) => [name, Math.max(0, value - (Number(was?.[name]) || 0))]))
+  const grew = (now, was) => now && Object.fromEntries(Object.entries(now).map(([name, value]) => [name, value && typeof value === 'object' ? grew(value, was?.[name]) : Math.max(0, value - (Number(was?.[name]) || 0))]))
   return { totals: grew(totals, before?.totals), cost: grew(cost, before?.cost) }
 }
 

@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { OVERHEAD, TIERS, costSummary, costTotal, dollars, formatSpend, isStudy, own } from './cc_tiers.mjs'
+import { OVERHEAD, TIERS, costSummary, costTotal, dollars, formatSpend, isStudy, mergeCost, own, unpricedNote } from './cc_tiers.mjs'
 
 export function readState(file) {
   try {
@@ -65,11 +65,7 @@ export function renderReport(states) {
       const stale = seen && (seen.status === 'deferred') !== (entry?.status === 'deferred') && (entry?.status === 'deferred' ? String(entry.updated || '') < String(seen.updated || '') : String(entry?.updated || '') <= String(seen.updated || ''))
       if (!stale) log[task] = entry
     }
-    for (const [task, row] of Object.entries(state.cost || {})) {
-      const current = own(cost, task) || { haiku: 0, sonnet: 0, opus: 0, opusRate: 0 }
-      for (const key of [...TIERS, 'opusRate']) current[key] += Number(row?.[key]) || 0
-      cost[task] = current
-    }
+    mergeCost(cost, state.cost)
     for (const [task, row] of Object.entries(state.spend || {})) {
       const current = own(spend, task) || { haiku: 0, sonnet: 0, opus: 0 }
       for (const tier of TIERS) current[tier] += Number(row?.[tier]) || 0
@@ -112,6 +108,8 @@ export function renderReport(states) {
     )
   }
   const summary = costSummary(cost)
+  const unpriced = Object.entries(cost).map(([task, row]) => [task, unpricedNote(row)]).filter(([, note]) => note)
+  if (unpriced.length) lines.push('', ...unpriced.map(([task, note]) => `${task}: ${note}; those tokens are not in its cost.`))
   const hookErrors = states.reduce((sum, state) => sum + (Number.isInteger(state.hookErrorsSeen) ? state.hookErrorsSeen : 0), 0)
   lines.push('')
   if (hookErrors) lines.push(`cc-tiers hooks failed ${hookErrors === 1 ? 'once' : `${hookErrors} times`}: a task marked hook error is not validated.`, '')

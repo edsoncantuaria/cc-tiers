@@ -50,6 +50,11 @@
       "opus": "claude-opus-5-5"
     },
     "models": {
+      "claude-fable-5-2": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.2
+      },
       "claude-opus-5-5": {
         "input": 4,
         "output": 20,
