@@ -243,6 +243,12 @@
       "default": "on",
       "options": ["on", "off"]
     },
+    "map_dir": {
+      "type": "string",
+      "title": "Repo map folder",
+      "description": "Folder with one repo map per repository (stack, test and lint commands, base branch). Empty (default): ~/.claude/mapas. A map is found by a Path: line naming the project folder, or by the file <folder name>.md; .claude/cc-tiers-map.md in the project wins over both.",
+      "default": ""
+    },
     "contract_approval": {
       "type": "string",
       "title": "Criteria approval",

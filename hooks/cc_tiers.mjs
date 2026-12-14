@@ -109,7 +109,7 @@ const SCAN_FIRST_CAP = 32 * 1024 * 1024
 /** Leaves a 15 s hook (PreToolUse blocks the delegation when it times out) 10 s for its own work. */
 const LOCK_WAIT_MS = 5000
 /** Memory and history are a convenience written while the session lock is held: they wait less and skip the write when busy. */
-const NESTED_LOCK_WAIT_MS = 2000
+export const NESTED_LOCK_WAIT_MS = 2000
 const LOCK_STALE_MS = 10000
 /** No hook runs longer than its 660 s timeout, so a lock this old is a holder Claude Code killed, whatever its pid says. */
 const LOCK_MAX_HELD_MS = 700000
@@ -396,6 +396,7 @@ export function mergeRouting(defaults, project = null, user = null) {
   const reviewEvidence = parseLearn(config.review_evidence, parseLearn(defaults.reviewEvidence, true))
   const adaptiveReview = parseLearn(config.adaptive_review, parseLearn(defaults.adaptiveReview, true))
   const codeReview = parseLearn(config.code_review, parseLearn(defaults.codeReview, true))
+  const mapDir = String(config.map_dir || defaults.mapDir || '').trim()
   const contractApproval = parseContractApproval(config.contract_approval, parseContractApproval(source.contractApproval, parseContractApproval(defaults.contractApproval)))
   const prices = defaults.prices && typeof defaults.prices === 'object' ? defaults.prices : { families: {}, models: {} }
   const largeFileBytes = Number(source.largeFileBytes) > 0 ? Number(source.largeFileBytes) : Number(defaults.largeFileBytes) || 400000
@@ -450,6 +451,7 @@ export function mergeRouting(defaults, project = null, user = null) {
     reviewEvidence,
     adaptiveReview,
     codeReview,
+    mapDir,
     contractApproval,
     prices,
     largeFileBytes,
@@ -1016,6 +1018,12 @@ export function verifyLine(routing) {
   return `Verify: on (gate runs CC_TIERS_VERIFY commands; review needs evidence). ${evidence}`
 }
 
+function mapLine(map) {
+  return map
+    ? `Repo map: ${map}. Read it before assuming the stack, the test or lint command, or the base branch; the repo's own versioned CLAUDE.md wins over it, and it wins over generic rules.`
+    : 'Repo map: none. /cc-tiers:setup writes one; until then take commands from the Makefile, the manifest or the README, and never invent one.'
+}
+
 export function formatSessionContext(routing, projectNote, snapshot = {}) {
   const tiers = routing.tiers
   const lines = [
@@ -1048,6 +1056,7 @@ export function formatSessionContext(routing, projectNote, snapshot = {}) {
   lines.push(`Opus review when: ${tiers.opus.reviewWhen.join('; ')}.`)
   if (tiers.opus.reviewKeywords?.length) lines.push(`Opus review keywords: ${tiers.opus.reviewKeywords.join(', ')}.`)
   lines.push(`Project routing file: ${projectNote}.`)
+  if (snapshot.map !== undefined) lines.push(mapLine(snapshot.map))
   if (snapshot.projectAllow?.length) lines.push(`Project verifyAllow in effect (.claude/cc-tiers.json, unchanged since this session began): ${snapshot.projectAllow.map((entry) => entry.join(' ')).join(', ')}.`)
   if (routing.notes?.length) lines.push(`Config notes: ${routing.notes.join(' ')}`)
   lines.push(
@@ -3562,6 +3571,7 @@ export function userFromEnv(env = process.env) {
     review_policy: env.CLAUDE_PLUGIN_OPTION_REVIEW_POLICY || null,
     adaptive_review: env.CLAUDE_PLUGIN_OPTION_ADAPTIVE_REVIEW || null,
     code_review: env.CLAUDE_PLUGIN_OPTION_CODE_REVIEW || null,
+    map_dir: env.CLAUDE_PLUGIN_OPTION_MAP_DIR || '',
     trivial_extra: env.CLAUDE_PLUGIN_OPTION_TRIVIAL_EXTRA || '',
     risky_extra: env.CLAUDE_PLUGIN_OPTION_RISKY_EXTRA || '',
     learn: env.CLAUDE_PLUGIN_OPTION_LEARN || null,

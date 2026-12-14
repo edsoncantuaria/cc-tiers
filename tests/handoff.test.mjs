@@ -201,7 +201,11 @@ test('a handoff file held by another process is not written, and its note stays 
   writeFileSync(`${file}.lock`, `${process.pid}@${hostname()}`)
   const busy = cli.run([data, project], { input: () => 'newer' })
   assert.deepEqual(busy, { code: 1, out: 'The cc-tiers handoff file is busy: another hook is using it. Try again in a moment.\n' })
+  const started = Date.now()
   assert.equal(take(file, 'startup', 10000), '')
+  const waited = Date.now() - started
+  // A entrega do SessionStart espera NESTED_LOCK_WAIT_MS (2 s) pela trava, não os 5 s do padrão: o hook tem 15 s.
+  assert.ok(waited >= 1900 && waited < 4000, `waited ${waited} ms`)
   rmSync(`${file}.lock`)
   assert.equal(handoff.readHandoff(file).text, NOTE)
   assert.equal(handoff.readHandoff(file).deliveredAt, null)

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, realpathSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { writeAtomic } from './base.mjs'
-import { loadJson, withLock } from './cc_tiers.mjs'
+import { loadJson, NESTED_LOCK_WAIT_MS, withLock } from './cc_tiers.mjs'
 import { redact } from './redact.mjs'
 
 export const MAX_NOTE = 3000
@@ -93,6 +93,7 @@ export function deliverHandoff(file, source, room, print, now = Date.now()) {
   let printed = false
   try {
     if (file && DELIVER_SOURCES.has(source || 'startup') && existsSync(file)) {
+      // O hook tem 15 s e a trava da sessão pode já ter esperado 5: com a trava do arquivo ocupada a nota fica pendente.
       withLock(file, (held) => {
         const note = held ? readHandoff(file) : null
         const block = note && !note.deliveredAt ? handoffBlock(note, file, room) : ''
@@ -100,7 +101,7 @@ export function deliverHandoff(file, source, room, print, now = Date.now()) {
         printed = true
         print(block)
         markDelivered(file, note, now)
-      })
+      }, NESTED_LOCK_WAIT_MS)
     }
   } catch (error) {
     // Um problema com a nota não custa o resumo; só o erro do próprio `print` segue adiante.

@@ -20,6 +20,7 @@
   "reviewEvidence": true,
   "adaptiveReview": true,
   "codeReview": true,
+  "mapDir": "",
   "profile": "balanced",
   "memory": true,
   "telemetry": "on",
