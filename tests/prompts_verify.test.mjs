@@ -579,3 +579,25 @@ test('session prompts state the short-fix rule in the same words, and the review
     for (const needle of ['When you are resumed for a re-review', 'Check those findings and what the fix touched, nothing else', 'end with the full trailer again']) assert.ok(text.includes(needle), `${file}: ${needle}`)
   }
 })
+
+test('session prompts state the direct path in the same words, and the implementer holds its three duties', () => {
+  const paragraphs = SESSION_PROMPTS.map((file) => {
+    const text = read(file)
+    const start = text.indexOf('Direct path:')
+    assert.ok(start > text.indexOf('CC_TIERS_RESEARCH: none - <reason>'), `${file} states it after the none rule`)
+    const paragraph = text.slice(start, text.indexOf('\n\n', start))
+    for (const needle of [
+      'a clear result, low or medium risk, and only library APIs that the files it touches already use goes to one `cc-tiers:implementer` with no researcher before it',
+      'Write a spec of 1 to 3 criteria and add `CC_TIERS_RESEARCH: direct - <reason>` to the delegation',
+      'reports the installed version of each library it touched, read from the lockfile or manifest',
+      'The hook accepts `direct` only at low or medium risk, with no risk keyword and no sensitive path, and refuses it otherwise: run the researcher then',
+      'When the writer reports `needs research: <what is missing>`, that is no failure and the task stays on its tier',
+      'run `cc-tiers:researcher` for the slug with that gap in its prompt, paste its brief, add `CC_TIERS_RESEARCH: done` and delegate again',
+      'A task that touches no library still uses `none`, and the small path is unchanged',
+    ]) assert.ok(paragraph.includes(needle), `${file}: ${needle}`)
+    return paragraph
+  })
+  assert.equal(new Set(paragraphs).size, 1, 'the three prompts use the same words')
+  const implementer = read('agents/implementer.md')
+  for (const needle of ['context block says the task is on the direct path', 'Read the repo map and the code first', 'report the installed version of each library you touched (read from the lockfile or manifest)', 'stop with `CC_TIERS_STATUS: fail` and the reason `needs research: <what is missing>`', 'that report is not a failure']) assert.ok(implementer.includes(needle), `implementer: ${needle}`)
+})

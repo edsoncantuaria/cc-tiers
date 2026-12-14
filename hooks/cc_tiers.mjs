@@ -119,6 +119,8 @@ const HEADER_RE = /^CC_TIERS_([A-Z]+):\s*(.*?)\s*$/
 const RESEARCH_BEGIN = 'CC_TIERS_RESEARCH_BEGIN'
 const RESEARCH_END = 'CC_TIERS_RESEARCH_END'
 const RESEARCH_NONE_RE = /^none\s*-\s*\S/
+const RESEARCH_DIRECT_RE = /^direct\s*-\s*\S/
+const NEEDS_RESEARCH_RE = /^needs research:/i
 const FAILURE_MATCHES = ['high', 'partial', 'none']
 const SPEC_BEGIN = 'CC_TIERS_SPEC_BEGIN'
 const SPEC_END = 'CC_TIERS_SPEC_END'
@@ -1701,6 +1703,23 @@ export function applyEvent(state, event, routing) {
   }
   meta.tier = tier
 
+  // Parar por falta de pesquisa é o caminho direto funcionando, não uma falha: nada é contado e a tarefa fica no nível dela.
+  // Vale o fail que o próprio escritor declarou: o passe que o gate ou um critério derrubou é falha contada.
+  const needed = (headers.STATUS || '').toLowerCase() === 'fail' && NEEDS_RESEARCH_RE.test(headers.REASON || '') && onDirectPath(routing, role, parseHeaders(event.prompt || ''))
+  if (needed) {
+    meta.outcome = 'needs-research'
+    // A marca tira a tarefa do caminho direto: a próxima delegação precisa da pesquisa.
+    logEntry(state, task).needsResearch = true
+    const missing = clip(String(headers.REASON).replace(NEEDS_RESEARCH_RE, '').trim(), MAX_REASON) || 'not said'
+    return {
+      state,
+      meta,
+      message:
+        `${gateNote}Task ${task} on ${SCOPED[role]} stopped for research: ${missing}. cc-tiers did not count it as a failure and the task stays on ${tier}. ` +
+        `Run cc-tiers:researcher for ${task} with that gap in its prompt, paste its brief between CC_TIERS_RESEARCH_BEGIN and CC_TIERS_RESEARCH_END, add CC_TIERS_RESEARCH: done, and delegate ${SCOPED[role]} again.`,
+    }
+  }
+
   // A check that failed on the environment (a confirmed machine error, no failed assertion) is not the code's fault.
   if (status === 'fail' && meta.gate?.status === 'fail' && (!REVIEW_ROLES.has(role) || finalGated)) {
     const diagnosis = diagnoseFailure({ reason: gateReason, detail: gateDetail, source: 'gate', previous: current.diagnoses || [] })
@@ -2360,6 +2379,11 @@ function formatCount(task, tier, count, maximum, decision, history) {
   return lines.join('\n')
 }
 
+/** O escritor delegado que pesquisa por conta própria: pesquisa ligada e CC_TIERS_RESEARCH: direct com motivo. */
+function onDirectPath(routing, role, headers) {
+  return Boolean(routing.research) && role === 'implementer' && RESEARCH_DIRECT_RE.test((headers.RESEARCH || '').toLowerCase())
+}
+
 /**
  * Check one Agent call before it runs.
  * Returns { deny, context, input }: deny is a reason to refuse the call, and input,
@@ -2406,12 +2430,28 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
   }
   const writer = role === 'implementer' || role === 'architect'
   const specMissing = routing.specify && writer && !specCriteria(stripResearch(prompt)).length && !SPEC_NONE_RE.test(headers.SPEC || '')
+  const research = (headers.RESEARCH || '').toLowerCase()
+  const direct = onDirectPath(routing, role, headers)
+  const routed = stripBriefs(prompt)
+  const risk = taskRisk(routed, routing, { history, projectDir })
   if (routing.research && writer) {
-    const research = (headers.RESEARCH || '').toLowerCase()
     if (research === 'done') {
       if (!Object.hasOwn(state.researched || {}, task)) {
         return refuse(
           `cc-tiers: ${task} has no finished research. Wait for cc-tiers:researcher to report pass, or use CC_TIERS_RESEARCH: none - <reason>.`,
+        )
+      }
+    } else if (direct) {
+      if (own(state.log, task)?.needsResearch) {
+        return refuse(
+          `cc-tiers: ${task} already stopped for research on the direct path. Run cc-tiers:researcher for ${task}, then add CC_TIERS_RESEARCH: done with its brief.`,
+        )
+      }
+      // Palavra de risco e caminho sensível já elevam o risco a alto ou crítico; só o caminho ambíguo fica em médio.
+      if (riskRank(risk.level) > riskRank('medium') || ambiguousPath(risk.factors)) {
+        return refuse(
+          `cc-tiers: ${task} is ${risk.level} risk (${risk.factors.slice(0, 3).join(', ') || 'no risk factor'}), and the direct path (CC_TIERS_RESEARCH: direct) is only for low or medium risk with no risk keyword and no sensitive path. ` +
+            `Run cc-tiers:researcher for ${task} before delegating it, then add CC_TIERS_RESEARCH: done with its brief.`,
         )
       }
     } else if (!RESEARCH_NONE_RE.test(research)) {
@@ -2429,8 +2469,6 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
   }
   const held = holdContract(state, task, prompt, headers, routing, own(state.tasks, task)?.specFailed)
   if (held.deny) return refuse(held.deny)
-  const routed = stripBriefs(prompt)
-  const risk = taskRisk(routed, routing, { history, projectDir })
   // A writer at or above the configured risk needs the user's OK on the task's criteria, or a stated reason no human could answer; once the contract holds one, a retry needs no new line.
   let approved = ''
   if (held.commit && DELEGATED_WRITERS.has(role) && routing.contractApproval !== 'off' && riskRank(risk.level) >= riskRank(routing.contractApproval)) {
@@ -2531,11 +2569,11 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
   const level = effort.level || parseEffort(input.effort) || AGENT_EFFORT[role]
   logEffort(state, task, tier, level)
   held.commit?.(approved)
-  const researchSkipped = routing.research && writer && RESEARCH_NONE_RE.test((headers.RESEARCH || '').toLowerCase())
+  const researchSkipped = routing.research && writer && (direct || RESEARCH_NONE_RE.test(research))
   noteDelegation(state, task, { role, tier, risk, effort: level, now, files: scope.files, isolated, projectDir, mode, researchSkipped })
   if (spent.state === 'near') notes.push(`cc-tiers: ${budgetMessage(task, spent)}`)
   if (spent.state === 'over') notes.push(`cc-tiers: ${task} is over its budget; the user approved more with CC_TIERS_BUDGET (${headers.BUDGET}).`)
-  const extra = writerContext(routing, risk, routed, task, projectDir, routing.specify ? criterionIds(own(state.contracts, task)) : '')
+  const extra = writerContext(routing, risk, routed, task, projectDir, routing.specify ? criterionIds(own(state.contracts, task)) : '', direct)
   let updated = effort.level ? { ...input, effort: effort.level } : null
   if (extra) updated = { ...(updated || input), prompt: `${stripInjected(prompt).trimEnd()}\n\n${extra}` }
   return { deny: '', context: notes.join('\n'), input: updated }
@@ -2670,8 +2708,12 @@ function commentLanguageLine(routing) {
   return routing.commentLanguage ? `Comments and docblocks in code this task writes or changes are written in ${routing.commentLanguage}; existing comments are not rewritten.` : ''
 }
 
-function writerContext(routing, risk, body, task, projectDir, ids = '') {
-  const lines = [ids, commentLanguageLine(routing)].filter(Boolean)
+const DIRECT_PATH_LINE =
+  'This task is on the direct path (CC_TIERS_RESEARCH: direct), so no researcher ran before you: read the repo map and the code first, report the installed version of each library you touched, read from the lockfile or manifest, ' +
+  'and stop with CC_TIERS_STATUS: fail and CC_TIERS_REASON: needs research: <what is missing> when you meet an API you do not know in that version.'
+
+function writerContext(routing, risk, body, task, projectDir, ids = '', direct = false) {
+  const lines = [ids, commentLanguageLine(routing), direct ? DIRECT_PATH_LINE : ''].filter(Boolean)
   const checks = projectDir ? selectChecks(risk.level, availableChecks(projectDir), { profile: routing.profile }) : []
   if (checks.length) {
     const list = checks.map((check) => `\`${check.command}\``).join(', ')

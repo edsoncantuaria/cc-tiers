@@ -39,6 +39,8 @@ Failure research: when a cc-tiers failure note suggests it (it gives `CC_TIERS_F
 
 When the task touches no library, framework, or external API, skip the research and add `CC_TIERS_RESEARCH: none - <reason>` instead. Research `off` makes the hook skip the check; `cc-tiers:worker` needs none. If the hook refuses a delegation for missing research, run the researcher or add the `none` line, as the refusal says.
 
+Direct path: a task with a clear result, low or medium risk, and only library APIs that the files it touches already use goes to one `cc-tiers:implementer` with no researcher before it. Write a spec of 1 to 3 criteria and add `CC_TIERS_RESEARCH: direct - <reason>` to the delegation. The writer reads the repo map and the code, implements and verifies, and reports the installed version of each library it touched, read from the lockfile or manifest. The hook accepts `direct` only at low or medium risk, with no risk keyword and no sensitive path, and refuses it otherwise: run the researcher then, as for any other task. When the writer reports `needs research: <what is missing>`, that is no failure and the task stays on its tier: run `cc-tiers:researcher` for the slug with that gap in its prompt, paste its brief, add `CC_TIERS_RESEARCH: done` and delegate again. A task that touches no library still uses `none`, and the small path is unchanged.
+
 ## Specify
 
 Flow: research, specify, ask (only if needed), implement, review. Write the acceptance criteria yourself from the request and the research; the user should not have to. Put this block in the message that delegates the task, as lines that hold only the delimiters:
