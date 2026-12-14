@@ -203,7 +203,7 @@ const HANDBACK_RESULT = JSON.stringify({
   type: 'user',
   message: { content: [{ type: 'tool_result', content: [{ type: 'text', text: '{"success":true,"message":"Report delivered to your caller."}' }] }] },
 })
-const assistantRow = (blocks, id) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-4-5', usage: { input_tokens: 40 }, content: blocks } })
+const assistantRow = (blocks, id, tokens = 40) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-4-5', usage: { input_tokens: tokens }, content: blocks } })
 
 function hookEnv(dir) {
   const env = {
@@ -682,6 +682,142 @@ test('a writer retried by SendMessage after a review rejected it is a new attemp
     assert.equal(retried.tasks['users-pagination'].rejected, undefined, 'the retry is judged on its own')
     assert.equal(retried.log['users-pagination'].attempts, 2, 'the writer and its retry')
     assert.match(retried.pending.at(-1), /passed on sonnet/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the note of a counted review rejection names both ways out, and a writer failure only the retry', async () => {
+  const rejected = (await reviewFlow('reviewer', `${finding()}\n${trailer('reviewer', 'fail')}`)).applied.message
+  assert.match(rejected, /Retry on sonnet \(cc-tiers:implementer\)[^.]*\. Include the failure notes in the next prompt\./)
+  assert.match(rejected, /when a delegated writer agent wrote the attempt and the blocking findings are a few lines in files it already touched, resume that writer with SendMessage \(the findings in a fenced block, the CC_TIERS_TASK line and the verify commands\), then the same reviewer with the previous findings/)
+  assert.match(rejected, /A redesign, a new file, a security finding, an attempt the session wrote itself or an agent that cannot be resumed takes the retry above/)
+  const failed = (await reviewFlow('implementer', trailer('implementer', 'fail'))).applied.message
+  assert.match(failed, /Retry on sonnet/)
+  assert.doesNotMatch(failed, /SendMessage/)
+})
+
+test('a short fix resumes the same writer and the same reviewer: one failure is recorded and the task ends done', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off', CLAUDE_PLUGIN_OPTION_REVIEW_POLICY: 'always' }
+    const transcript = path.join(dir, 'main.jsonl')
+    writeFileSync(transcript, '')
+    launchAgent(env, 'agent-w', 'implementer', WRITER_PROMPT)
+    stopAgent(dir, env, 'agent-w', 'implementer', 'w1', { handback: trailer('implementer', 'pass'), transcript })
+    launchAgent(env, 'agent-v', 'reviewer', REVIEW_PROMPT)
+    const rejected = stopAgent(dir, env, 'agent-v', 'reviewer', 'v1', { handback: `${finding()}\n${trailer('reviewer', 'fail')}`, transcript })
+    assert.equal(rejected.tasks['users-pagination'].failures.length, 1)
+    assert.equal(rejected.log['users-pagination'].status, 'open')
+
+    resumeAgent(transcript, 'agent-w')
+    const fixed = stopAgent(dir, env, 'agent-w', 'implementer', 'w2', { handback: trailer('implementer', 'pass'), transcript })
+    assert.equal(fixed.log['users-pagination'].status, 'in review', 'the retry waits for its review')
+
+    resumeAgent(transcript, 'agent-v')
+    const approved = stopAgent(dir, env, 'agent-v', 'reviewer', 'v2', { handback: trailer('reviewer', 'pass'), transcript })
+    const entry = approved.log['users-pagination']
+    assert.equal(entry.status, 'done')
+    assert.equal(entry.failures, 1, 'the rejection stays counted')
+    assert.equal(entry.attempts, 2, 'the writer and its resumed retry')
+    assert.deepEqual(entry.reviews, ['reviewer', 'reviewer'], 'the same reviewer, twice')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+const RUN_TOKENS = [40, 25, 10]
+
+/** Um agente de fundo cujo transcript cresce a cada rodada; cada rodada é vista pela parada do agente, pela linha de hand-back ou pelas duas, na ordem dada. */
+function resumableAgent(dir, env, role, prompt) {
+  const main = path.join(dir, 'main.jsonl')
+  const agentFile = path.join(dir, 'agent-x.jsonl')
+  const rows = []
+  writeFileSync(main, '')
+  launchAgent(env, 'agent-x', role, prompt)
+  return (index, order, { file = agentFile } = {}) => {
+    const text = trailer(role, role === 'researcher' ? 'pass' : 'fail', [`run ${index}`])
+    rows.push(assistantRow([HANDBACK(text)], `m-${index}`, RUN_TOKENS[index]), HANDBACK_RESULT)
+    writeFileSync(agentFile, rows.join('\n'))
+    if (index) resumeAgent(main, 'agent-x')
+    for (const path of order) {
+      if (path === 'row') {
+        appendRows(main, handbackRow('agent-x', text, `u-${index}`, { name: `cc-tiers:${role}` }))
+        scanMain(env, main)
+      } else {
+        const stop = run('subagent_stop.mjs', { ...stopPayload('agent-x', file, text), agent_type: `cc-tiers:${role}`, transcript_path: main }, env)
+        assert.equal(stop.status, 0, stop.stderr)
+      }
+    }
+    return sessionState(dir)
+  }
+}
+
+const sonnetSpent = (state) => state.spend['users-pagination'].sonnet
+
+test('a resumed agent is charged what its transcript grew since its last charge, whichever path sees each run first', async () => {
+  for (const [role, prompt] of [['implementer', WRITER_PROMPT], ['researcher', RESEARCH_PROMPT]]) {
+    for (const first of [['stop', 'row'], ['row', 'stop']]) {
+      for (const second of [['stop', 'row'], ['row', 'stop']]) {
+        const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+        try {
+          const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off' }
+          const see = resumableAgent(dir, env, role, prompt)
+          const label = `${role}: run 1 ${first.join(' then ')}, run 2 ${second.join(' then ')}`
+          const one = see(0, first)
+          assert.equal(sonnetSpent(one), 40, label)
+          const two = see(1, second)
+          assert.equal(sonnetSpent(two), 65, label)
+          assert.ok(Math.abs(two.cost['users-pagination'].sonnet / one.cost['users-pagination'].sonnet - 65 / 40) < 1e-9, `${label}: the cost grows the same way`)
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      }
+    }
+  }
+})
+
+test('an agent resumed twice is charged each run once, and the same stop seen twice adds nothing', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off' }
+    const see = resumableAgent(dir, env, 'implementer', WRITER_PROMPT)
+    assert.equal(sonnetSpent(see(0, ['stop'])), 40)
+    assert.equal(sonnetSpent(see(1, ['row', 'stop'])), 65)
+    assert.equal(sonnetSpent(see(2, ['stop', 'row'])), 75)
+    assert.equal(sonnetSpent(see(2, ['stop'])), 75, 'the third run again, with the same transcript')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('an agent already charged with no baseline (state from before it existed, or evicted) is not charged its whole history again', async () => {
+  for (const [name, forget] of [['no baselines at all', (state) => delete state.charged], ['one baseline evicted', (state) => delete state.charged['agent-x']]]) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+    try {
+      const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off' }
+      const see = resumableAgent(dir, env, 'implementer', WRITER_PROMPT)
+      assert.equal(sonnetSpent(see(0, ['stop'])), 40, name)
+      const file = tiers.sessionPath(path.join(dir, 'data'), 'sess-1')
+      const state = tiers.loadState(file, 'sess-1')
+      forget(state)
+      tiers.saveState(file, state)
+      assert.equal(sonnetSpent(see(1, ['stop'])), 40, `${name}: the stop that finds no baseline only stores it`)
+      assert.equal(sonnetSpent(see(2, ['stop'])), 50, `${name}: the next run is charged what it added`)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a stop whose agent transcript cannot be read charges nothing and leaves the baseline alone', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off' }
+    const see = resumableAgent(dir, env, 'implementer', WRITER_PROMPT)
+    assert.equal(sonnetSpent(see(0, ['stop'])), 40)
+    assert.equal(sonnetSpent(see(1, ['stop'], { file: path.join(dir, 'missing.jsonl') })), 40, 'nothing to read, nothing charged')
+    assert.equal(sonnetSpent(see(2, ['stop'])), 75, 'the third stop is charged what grew since the last real reading')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

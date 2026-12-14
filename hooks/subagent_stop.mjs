@@ -80,7 +80,7 @@ async function main(payload) {
       return ''
     }
     const { totals, cost } = agentTranscriptUsage(payload.agent_transcript_path, ctx.routing)
-    const usage = { key: agentId, totals, cost }
+    const usage = { key: agentId, cumulative: true, totals, cost }
     const current = agentEntry(state, agentId)
     // Another SubagentStop, or the row, may have counted it while the gate ran.
     if (event && current && (current.stops || 0) === (launched.stops || 0)) {

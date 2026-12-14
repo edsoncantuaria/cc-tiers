@@ -556,3 +556,26 @@ test('session prompts state the deferred review rule in the same words, after fi
   assert.equal(new Set(paragraphs).size, 1, 'the three prompts use the same words')
   assert.match(read('agents/orchestrator.md'), /^5\. Implement: [^\n]*you never implement a Haiku or Sonnet task yourself unless a `cc-tiers light path` or `cc-tiers small path` note says to do it yourself \(/m)
 })
+
+test('session prompts state the short-fix rule in the same words, and the reviewers hold the re-review paragraph', () => {
+  const paragraphs = SESSION_PROMPTS.map((file) => {
+    const text = read(file)
+    const start = text.indexOf('Short fix after a rejection:')
+    assert.ok(start > text.indexOf('On the re-review after a retry, put the previous blocking findings'), `${file} states it after the re-review rule`)
+    const paragraph = text.slice(start, text.indexOf('\n\n', start))
+    for (const needle of [
+      'when the blocking findings are small (a few lines) and sit in files the writer already touched, resume the same writer instead of starting a new agent',
+      'Call `SendMessage` to its agent',
+      'with the findings inside a fenced block, the `CC_TIERS_TASK` line and the `CC_TIERS_VERIFY` commands to run again',
+      'a resume does not raise the effort',
+      'resume the same reviewer the same way: the message carries the previous blocking findings, never the writer\'s report, and the order to check only those findings and what the fix touched',
+      'A finding that asks for a redesign, touches a file the writer has not touched, or is a security finding, and an agent that cannot be resumed (a new session, an unknown agent id), go to a new agent as the attempt rule says',
+    ]) assert.ok(paragraph.includes(needle), `${file}: ${needle}`)
+    return paragraph
+  })
+  assert.equal(new Set(paragraphs).size, 1, 'the three prompts use the same words')
+  for (const file of ['agents/reviewer.md', 'agents/checker.md']) {
+    const text = read(file)
+    for (const needle of ['When you are resumed for a re-review', 'Check those findings and what the fix touched, nothing else', 'end with the full trailer again']) assert.ok(text.includes(needle), `${file}: ${needle}`)
+  }
+})

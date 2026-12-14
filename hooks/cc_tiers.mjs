@@ -1163,6 +1163,7 @@ export function emptyState(sessionId) {
     cost: {},
     log: {},
     spent: [],
+    charged: {},
     asked: [],
     background: {},
     finished: {},
@@ -1198,7 +1199,7 @@ export function loadState(file, sessionId, onEmpty = () => {}) {
     if (!data || typeof data !== 'object' || !data.tasks || typeof data.tasks !== 'object') return empty('no tasks')
     const base = emptyState(sessionId)
     for (const key of ['seen', 'spent', 'asked', 'pending', 'awaiting', 'events', 'audit']) if (!Array.isArray(data[key])) data[key] = base[key]
-    for (const key of ['spend', 'cost', 'log', 'background', 'finished', 'researched', 'contracts', 'evidence', 'completions', 'snapshots', 'verifyCache', 'active']) {
+    for (const key of ['spend', 'cost', 'log', 'background', 'finished', 'researched', 'contracts', 'evidence', 'completions', 'snapshots', 'verifyCache', 'active', 'charged']) {
       if (!data[key] || typeof data[key] !== 'object' || Array.isArray(data[key])) data[key] = base[key]
     }
     if (!data.cursor || typeof data.cursor !== 'object') data.cursor = base.cursor
@@ -2197,6 +2198,10 @@ function applyReview(tasks, task, current, tier, status, reason, routing, role, 
   return applyFailure(tasks, task, current, tier, role, reason, routing)
 }
 
+/** Segunda saída da nota de uma reprovação: o mesmo escritor e o mesmo revisor, retomados, sem subir o esforço. */
+const SHORT_FIX_NOTE =
+  ' Or, when a delegated writer agent wrote the attempt and the blocking findings are a few lines in files it already touched, resume that writer with SendMessage (the findings in a fenced block, the CC_TIERS_TASK line and the verify commands), then the same reviewer with the previous findings; a resumed agent keeps its effort. A redesign, a new file, a security finding, an attempt the session wrote itself or an agent that cannot be resumed takes the retry above.'
+
 /** detail is the gate's output tail: it rides in the failure note so the next attempt sees it. */
 function applyFailure(tasks, task, current, tier, role, reason, routing, detail = '', { source = 'report', reviewCategory = '', reviewEvidence = '' } = {}) {
   if (current.tier !== tier) {
@@ -2235,7 +2240,8 @@ function applyFailure(tasks, task, current, tier, role, reason, routing, detail 
           failures.length,
           maxAttempts,
           `Retry on ${tier} (${implementerFor(tier)})${raised}. Include the failure notes in the next prompt.` +
-            (raised ? ' cc-tiers sets that effort on the call.' : ''),
+            (raised ? ' cc-tiers sets that effort on the call.' : '') +
+            (REVIEW_ROLES.has(role) ? SHORT_FIX_NOTE : ''),
           history,
         ) + advice,
     }
@@ -4467,15 +4473,29 @@ export function takePending(state) {
   return pending.join('\n\n')
 }
 
-/** Adds one subagent run's usage to its task, once per usage key. */
+/** Por chave, o maior valor entre duas leituras: uma leitura menor (transcript ausente) não baixa a base. */
+const highest = (now, was) => (now && was ? Object.fromEntries(Object.entries(now).map(([key, value]) => [key, Math.max(value, Number(was[key]) || 0)])) : now || was || null)
+
+/** O que o transcript do agente cresceu desde a última cobrança; agente já cobrado sem base só ganha a base, para errar para menos. */
+function sinceLastCharge(state, { key, totals, cost }, known) {
+  const before = own(state.charged, key)
+  registerAgent(state, key, { totals: highest(totals, before?.totals), cost: highest(cost, before?.cost) }, 'charged')
+  if (known && !before) return {}
+  const grew = (now, was) => now && Object.fromEntries(Object.entries(now).map(([name, value]) => [name, Math.max(0, value - (Number(was?.[name]) || 0))]))
+  return { totals: grew(totals, before?.totals), cost: grew(cost, before?.cost) }
+}
+
+/** Soma o uso de uma rodada de subagente à tarefa, uma vez por chave; o uso `cumulative` é o transcript até ali, e a mesma parada vista duas vezes soma zero. */
 function chargeSpend(ctx, state, task, usage) {
   if (!task || !usage?.key) return
   state.spent = state.spent || []
-  if (state.spent.includes(usage.key)) return
-  state.spent = [...state.spent, usage.key].slice(-MAX_SEEN)
-  if (ctx.ccCost && usage.totals) mergeSpend(state.spend, { [task]: usage.totals })
+  const known = state.spent.includes(usage.key)
+  if (known && !usage.cumulative) return
+  if (!known) state.spent = [...state.spent, usage.key].slice(-MAX_SEEN)
+  const { totals, cost } = usage.cumulative ? sinceLastCharge(state, usage, known) : usage
+  if (ctx.ccCost && totals) mergeSpend(state.spend, { [task]: totals })
   else if (ctx.ccCost && usage.tier && usage.tokens) addSpend(state.spend, task, usage.tier, usage.tokens)
-  if (usage.cost) mergeCost(state.cost || (state.cost = {}), { [task]: usage.cost })
+  if (cost) mergeCost(state.cost || (state.cost = {}), { [task]: cost })
 }
 
 /** The agent's report was counted from its other path: only its spend is new. */
