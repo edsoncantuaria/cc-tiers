@@ -29,6 +29,7 @@ async function main(payload) {
     peekParked,
     holdParked,
     excuseSharedTree,
+    finalGateReminder,
     prepareParked,
     redoFromPrompt,
     releaseIdleWriters,
@@ -54,10 +55,10 @@ async function main(payload) {
     if (message || title) process.stdout.write(`${JSON.stringify(hookOutput('UserPromptSubmit', message, title))}\n`)
     return
   }
-  const { asks, awaiting, given, held, peeks, pending } = withSession(ctx, payload, (state) => {
+  let { asks, awaiting, given, held, peeks, pending, reminder } = withSession(ctx, payload, (state) => {
     releaseIdleWriters(state)
     const held = holdParked(state, peekAwaiting(state))
-    return { ...reviewVerdictAsks(state), awaiting: held.gate, held, peeks: peekParked(state, held.gate), pending: takePending(state) }
+    return { ...reviewVerdictAsks(state), awaiting: held.gate, held, peeks: peekParked(state, held.gate), pending: takePending(state), reminder: finalGateReminder(state) }
   })
   // A check that failed after another task wrote in the tree, or while one still writes, is not this attempt's alone.
   const prepared = prepareParked(ctx, awaiting, payload, { peeks }).map((event) => excuseSharedTree(event, [...(held.changed.get(event.id) || []), ...(peeks.get(event.id)?.writing || [])]))
@@ -66,15 +67,18 @@ async function main(payload) {
     ? withSession(ctx, payload, (state) => {
         const messages = prepared.map((event) => countParked(ctx, state, event))
         dropAwaiting(state, prepared.map((event) => event.id))
+        // Com relatórios parados no Stop, o lembrete só vale depois de contá-los.
+        reminder = finalGateReminder(state)
         return [takePending(state), ...messages]
       })
     : []
-  const message = [pending, ...gated, ...held.notes, ...asks, ...given].filter(Boolean).join('\n\n')
+  const message = [pending, ...gated, ...held.notes, ...asks, ...given, reminder].filter(Boolean).join('\n\n')
   if (!message) return
   // A review waiting for its verdict blocks even while a stop hook already continues Claude: the ask count, not stop_hook_active, bounds it.
   // An ask that ran out, with nothing else to say, only tells the user.
+  // O lembrete do final-gate também bloqueia: quem o limita é a regra de uma vez por conjunto de tarefas adiadas.
   const quiet = payload.stop_hook_active === true || ![pending, ...gated].some(Boolean)
-  const output = !asks.length && quiet ? { systemMessage: message } : { decision: 'block', reason: message }
+  const output = !asks.length && !reminder && quiet ? { systemMessage: message } : { decision: 'block', reason: message }
   process.stdout.write(`${JSON.stringify(output)}\n`)
 }
 

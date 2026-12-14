@@ -877,7 +877,7 @@ test('background order: a late writer pass covered by a later review does not re
   const reviewed = (writerAt, reviewAt) => {
     const state = tiers.emptyState('s')
     delegate(state, routing, 'implementer', writer('paging'))
-    assert.equal(tiers.applyEvent(state, event('w1', 'implementer', passText, writer('paging'), { gate: passGate(), launchedAt: writerAt - 1000 }), routing).meta.outcome, 'review')
+    assert.equal(tiers.applyEvent(state, event('w1', 'implementer', passText, writer('paging'), { gate: passGate(), launchedAt: writerAt - 1000 }), routing).meta.outcome, 'deferred')
     tiers.releaseIdleWriters(state)
     delegate(state, routing, 'reviewer', reviewPrompt)
     const done = tiers.applyEvent(state, event('r1', 'reviewer', report('paging', 'reviewer', 'opus', 'pass'), reviewPrompt, { launchedAt: reviewAt }), routing)
@@ -898,7 +898,7 @@ test('background order: a late writer pass covered by a later review does not re
   // C2: a writer launched after the review started is new work and follows the normal flow.
   const newer = reviewed(2000, 3000)
   const fresh = tiers.applyEvent(newer, event('agent:w3', 'implementer', passText, writer('paging'), { gate: passGate(), launchedAt: 4000 }), routing)
-  assert.equal(fresh.meta.outcome, 'review')
+  assert.equal(fresh.meta.outcome, 'deferred')
   assert.doesNotMatch(fresh.message, /arrived after its review/)
 
   // C3: a late report whose gate fails still counts as a failure.

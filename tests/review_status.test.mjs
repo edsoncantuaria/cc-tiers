@@ -1767,3 +1767,425 @@ test('SubagentStop of a foreground reviewer waits for a hand-back the transcript
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+const { renderReport } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'report.mjs')).href)
+const DEFER_SPEC = 'CC_TIERS_SPEC_BEGIN\nCriteria:\n- The list is paginated (request)\nCC_TIERS_SPEC_END'
+const DEFER_GATE = { status: 'pass', verified: ['npm test'], flaky: [], unverified: [], failure: null, cached: [] }
+const DEFERRED_MESSAGE = /its review is deferred to final-gate/
+
+/** Delegações e relatórios de uma sessão por checkDelegation, applyEvent (ou processReport) e logReport, como os hooks fazem. */
+function deferSession(user = {}) {
+  const routing = tiers.mergeRouting(DEFAULTS, null, user)
+  const state = tiers.emptyState('s')
+  let ids = 0
+  const promptFor = (task, role, tier, body = `Add pagination to src/${task}.js`) =>
+    `CC_TIERS_TASK: ${task}\nCC_TIERS_TIER: ${tier}\nCC_TIERS_ROLE: ${role}\nCC_TIERS_RESEARCH: none - local change\n${DEFER_SPEC}\n${body}`
+  const delegate = (task, role = 'implementer', tier = 'sonnet', body) => tiers.checkDelegation(state, { subagent_type: `cc-tiers:${role}`, prompt: promptFor(task, role, tier, body) }, routing)
+  const apply = (task, role = 'implementer', tier = 'sonnet', status = 'pass', { body, gate = DEFER_GATE, extra = ['CC_TIERS_CRITERION: C1 pass - looked fine'], launchedAt, workspace, emit = false } = {}) => {
+    const id = `e${(ids += 1)}`
+    const review = role === 'reviewer' || role === 'checker'
+    const text = [`CC_TIERS_TASK: ${task}`, `CC_TIERS_TIER: ${tier}`, `CC_TIERS_ROLE: ${role}`, ...(review ? [] : [...extra, 'CC_TIERS_VERIFY: npm test']), `CC_TIERS_STATUS: ${status}`, `CC_TIERS_REASON: ${status === 'fail' ? 'the last page repeats the first' : 'done'}`].join('\n')
+    const event = { kind: 'report', id, tool_use_id: id, session_id: 's', role, prompt: promptFor(task, role, tier, body), text, error: '', ...(review ? {} : { gate }), ...(launchedAt ? { launchedAt } : {}), ...(workspace ? { workspace } : {}) }
+    if (emit) return tiers.processReport({ routing, ccCost: false, projectDir: '', dataDir: '' }, state, event)
+    const done = tiers.applyEvent(state, event, routing)
+    tiers.logReport(state, done.meta)
+    return done
+  }
+  const pass = (task, role = 'implementer', tier = 'sonnet', options = {}) => {
+    assert.equal(delegate(task, role, tier, options.body).deny, '', task)
+    return apply(task, role, tier, 'pass', options)
+  }
+  return { routing, state, delegate, apply, pass }
+}
+
+test('deferred review: a clean first Sonnet or Haiku pass at low or medium risk waits for final-gate instead of its own review, and is not verified', () => {
+  for (const [name, user, role, tier, risk, body] of [
+    ['a low-risk Sonnet pass', {}, 'implementer', 'sonnet', 'low', undefined],
+    ['a medium-risk Sonnet pass', {}, 'implementer', 'sonnet', 'medium', 'Add pagination to src/users.js; maybe also the footer'],
+    ['a Haiku pass under cheap', { review_policy: 'cheap' }, 'worker', 'haiku', 'low', undefined],
+  ]) {
+    const run = deferSession(user)
+    const done = run.pass('paging', role, tier, { body })
+    assert.equal(done.meta.outcome, 'deferred', name)
+    assert.match(done.message, new RegExp(`Task paging passed on ${tier} and its review is deferred to final-gate \\(${risk} risk, the gate verified every command\\)\\. It is not verified until a review covers it\\.`), name)
+    assert.match(done.message, /send the whole integrated diff to cc-tiers:reviewer under CC_TIERS_TASK: final-gate; when it is the only writer task of the request, send it to review under its own slug instead/, name)
+    assert.doesNotMatch(done.message, /cc-tiers completion: paging verified|Send the result to/, name)
+    assert.equal(done.meta.completion, undefined, name)
+    assert.equal(run.state.tasks.paging, undefined, `${name}: it leaves the open attempts`)
+    assert.equal(run.state.deferred.paging.tier, tier, name)
+    assert.ok(run.state.contracts.paging && run.state.evidence.paging, `${name}: contract and evidence wait for the review`)
+    assert.equal(run.state.log.paging.status, 'deferred', name)
+    assert.equal(run.state.log.paging.completion, 'unverified', name)
+  }
+})
+
+test('deferred review: high or critical risk, a review keyword, a touched sensitive file, an earlier failure, an unclean gate and an Opus writer keep their own review', () => {
+  const sensitive = { changed: ['.env'], sensitive: [{ file: '.env', why: 'environment file' }], outOfScope: [] }
+  const cases = [
+    ['high risk', { body: 'Persist the page size in the database from src/users.js' }],
+    ['critical risk', { body: 'CC_TIERS_APPROVED: user - agreed\nFix the redirect in src/auth/login.js' }],
+    ['a review keyword', { body: 'Add pagination to src/users.js; it also reads the authentication header' }],
+    ['a sensitive file touched', { workspace: sensitive }],
+    ['a flaky gate', { gate: { ...DEFER_GATE, flaky: ['npm test'] } }],
+    ['an unverified command', { gate: { ...DEFER_GATE, unverified: [{ raw: 'npm run lint', reason: 'budget exhausted: npm run lint' }] } }],
+    ['an Opus writer', { role: 'architect', tier: 'opus' }],
+  ]
+  for (const [name, { role = 'implementer', tier = 'sonnet', ...options }] of cases) {
+    const run = deferSession()
+    const done = run.pass('paging', role, tier, options)
+    assert.equal(done.meta.outcome, 'review', name)
+    assert.match(done.message, /Send the result to cc-tiers:reviewer \(Opus\)/, name)
+    assert.equal(run.state.deferred?.paging, undefined, name)
+  }
+  // Falha anterior na tarefa: a nova tentativa mantém a revisão própria.
+  const run = deferSession()
+  assert.equal(run.delegate('paging').deny, '')
+  assert.equal(run.apply('paging', 'implementer', 'sonnet', 'fail').meta.outcome, 'retry')
+  assert.equal(run.delegate('paging', 'implementer', 'sonnet', 'Add pagination to src/paging.js\nFix: the last page').deny, '')
+  const retry = run.apply('paging')
+  assert.equal(retry.meta.outcome, 'review')
+  assert.match(retry.message, /Send the result to cc-tiers:reviewer \(Opus\)/)
+})
+
+test('deferred review: review_policy always and never are unchanged, and adaptive_review off turns deferral off too', () => {
+  for (const [name, user, outcome, message] of [
+    ['review_policy always', { review_policy: 'always' }, 'review', /Send the result to cc-tiers:reviewer \(Opus\)/],
+    ['adaptive_review off', { adaptive_review: 'off' }, 'review', /Send the result to cc-tiers:reviewer \(Opus\)/],
+    ['review_policy never', { review_policy: 'never' }, 'pass', /Review policy is never and no review is due/],
+  ]) {
+    const run = deferSession(user)
+    const done = run.pass('paging')
+    assert.equal(done.meta.outcome, outcome, name)
+    assert.match(done.message, message, name)
+    assert.doesNotMatch(done.message, DEFERRED_MESSAGE, name)
+  }
+})
+
+test('deferred review: two writers deferred, the second changing a file of the first, then one final-gate pass finishes both as verified', () => {
+  const run = deferSession()
+  assert.equal(run.pass('list-a', 'implementer', 'sonnet', { body: 'Add pagination to src/users.js' }).meta.outcome, 'deferred')
+  assert.equal(run.pass('list-b', 'implementer', 'sonnet', { body: 'Add sorting to src/users.js' }).meta.outcome, 'deferred')
+  assert.deepEqual(Object.keys(run.state.deferred).sort(), ['list-a', 'list-b'])
+  const gate = run.apply('final-gate', 'reviewer', 'opus', 'pass', { emit: true })
+  assert.match(gate, /final-gate covered list-a, list-b, whose review was deferred to it:/)
+  assert.match(gate, /cc-tiers completion: list-a verified on sonnet, low risk/)
+  assert.match(gate, /cc-tiers completion: list-b verified on sonnet, low risk/)
+  assert.deepEqual(run.state.deferred, {})
+  for (const task of ['list-a', 'list-b']) {
+    assert.equal(run.state.log[task].status, 'done', task)
+    assert.equal(run.state.log[task].finished, 'sonnet', task)
+    assert.equal(run.state.log[task].completion, 'verified', task)
+    assert.deepEqual(run.state.log[task].reviews, ['reviewer'], task)
+    assert.equal(run.state.contracts[task], undefined, task)
+    assert.ok(run.state.events.some((event) => event.type === 'task.passed' && event.task === task && event.status === 'verified'), task)
+  }
+})
+
+test('deferred review: a final-gate launched before a task was deferred does not finish it', () => {
+  const run = deferSession()
+  const before = Date.now() - 60000
+  assert.equal(run.pass('list-a').meta.outcome, 'deferred')
+  const early = run.apply('final-gate', 'reviewer', 'opus', 'pass', { launchedAt: before })
+  assert.equal(early.meta.outcome, 'pass')
+  assert.doesNotMatch(early.message, /final-gate covered/)
+  assert.ok(run.state.deferred['list-a'])
+  assert.equal(run.state.log['list-a'].status, 'deferred')
+  const later = run.apply('final-gate', 'reviewer', 'opus', 'pass')
+  assert.match(later.message, /final-gate covered list-a/)
+  assert.equal(run.state.log['list-a'].status, 'done')
+})
+
+test('deferred review: a final-gate rejection finishes nothing; the slug sent back to its writer counts one failure at its tier and then gets its own review', () => {
+  const run = deferSession()
+  assert.equal(run.pass('list-a').meta.outcome, 'deferred')
+  assert.equal(run.pass('list-b').meta.outcome, 'deferred')
+  const rejected = run.apply('final-gate', 'reviewer', 'opus', 'fail')
+  assert.equal(rejected.meta.outcome, 'retry')
+  assert.deepEqual(Object.keys(run.state.deferred).sort(), ['list-a', 'list-b'], 'a rejection finishes nothing')
+  // O achado está no arquivo de list-a: o orquestrador devolve a list-a.
+  const reopened = run.delegate('list-a', 'implementer', 'sonnet', 'Add pagination to src/list-a.js\nFinal-gate finding: the last page repeats the first')
+  assert.equal(reopened.deny, '')
+  assert.match(reopened.context, /final-gate rejected the integrated diff after list-a was deferred to it, so this delegation reopens list-a and counts that rejection as its failure/)
+  assert.match(reopened.context, /Retry on sonnet/)
+  assert.deepEqual(run.state.tasks['list-a'].failures, ['sonnet/reviewer: final-gate rejected the integrated diff: the last page repeats the first'])
+  assert.equal(run.state.log['list-a'].failures, 1)
+  assert.equal(run.state.deferred['list-a'], undefined)
+  const retry = run.apply('list-a')
+  assert.equal(retry.meta.outcome, 'review', 'its history now blocks a second deferral')
+  assert.match(retry.message, /Send the result to cc-tiers:reviewer \(Opus\)/)
+  assert.equal(run.apply('list-a', 'reviewer', 'opus', 'pass').meta.outcome, 'pass')
+  // O final-gate aprovado depois cobre list-b, ainda adiada, e deixa list-a, concluída pela revisão própria.
+  const gate = run.apply('final-gate', 'reviewer', 'opus', 'pass')
+  assert.match(gate.message, /final-gate covered list-b, whose review/)
+  assert.equal(run.state.log['list-b'].status, 'done')
+  assert.equal(run.state.log['list-a'].failures, 1)
+  // Slug delegado de novo sem reprovação do final-gate depois do adiamento reabre sem falha.
+  const fresh = deferSession()
+  assert.equal(fresh.pass('list-c').meta.outcome, 'deferred')
+  assert.doesNotMatch(fresh.delegate('list-c', 'implementer', 'sonnet', 'Add pagination to src/list-c.js\nAlso the footer').context, /counts that rejection/)
+  assert.equal(fresh.state.tasks['list-c'], undefined)
+  assert.equal(fresh.state.deferred['list-c'], undefined)
+  assert.equal(fresh.apply('list-c').meta.outcome, 'review')
+})
+
+test('deferred review: a review under the task\'s own slug is its review: a pass finishes it verified, a rejection is a failure of the tier that wrote it', () => {
+  const run = deferSession()
+  assert.equal(run.pass('paging').meta.outcome, 'deferred')
+  const reviewed = run.apply('paging', 'reviewer', 'opus', 'pass')
+  assert.equal(reviewed.meta.outcome, 'pass')
+  assert.match(reviewed.message, /Task paging passed Opus review/)
+  assert.match(reviewed.message, /cc-tiers completion: paging verified on sonnet, low risk/)
+  assert.equal(run.state.deferred.paging, undefined)
+  assert.equal(run.state.log.paging.status, 'done')
+
+  const rejected = deferSession()
+  assert.equal(rejected.pass('paging').meta.outcome, 'deferred')
+  const failed = rejected.apply('paging', 'reviewer', 'opus', 'fail')
+  assert.equal(failed.meta.outcome, 'retry')
+  assert.equal(failed.meta.tier, 'sonnet')
+  assert.deepEqual(rejected.state.tasks.paging.failures, ['sonnet/reviewer: the last page repeats the first'])
+  assert.equal(rejected.state.deferred.paging, undefined)
+  assert.equal(rejected.delegate('paging', 'implementer', 'sonnet', 'Add pagination to src/paging.js\nFix: the last page').deny, '')
+  assert.equal(rejected.apply('paging').meta.outcome, 'review')
+})
+
+test('deferred review: a path whose only sensitive word is ambiguous never starts on Haiku and never ends unreviewed, and stays below critical', () => {
+  const typo = 'fix typo in app/Http/Middleware/SessionGuard.php'
+  const routing = tiers.mergeRouting(DEFAULTS, null, {})
+  const decided = tiers.decideTier(typo, routing)
+  assert.equal(decided.tier, 'sonnet')
+  assert.equal(decided.because, 'ambiguous')
+  assert.equal(decided.risk.level, 'medium')
+  assert.equal(tiers.lightHint(typo, routing), '', 'no light path for it')
+  const body = typo
+  // O worker ouve que é trabalho de Sonnet; o implementer não precisa de aprovação do contrato nem começa no Opus.
+  const worker = deferSession({ review_policy: 'cheap' })
+  assert.match(worker.delegate('guard', 'worker', 'haiku', body).context, /looks like Sonnet work because a file it edits may be sensitive \(ambiguous word in path, no other signal: app\/Http\/Middleware\/SessionGuard\.php\)/)
+  const cases = [
+    ['risky', {}, 'deferred'],
+    ['cheap', { review_policy: 'cheap' }, 'deferred'],
+    ['risky, adaptive off', { adaptive_review: 'off' }, 'review'],
+    ['cheap, adaptive off', { review_policy: 'cheap', adaptive_review: 'off' }, 'review'],
+    ['always', { review_policy: 'always' }, 'review'],
+  ]
+  for (const [name, user, outcome] of cases) {
+    for (const extra of [['CC_TIERS_CRITERION: C1 pass - looked fine'], ['CC_TIERS_CRITERION: C1 pass - looked fine', 'CC_TIERS_REVIEW: skip']]) {
+      const run = deferSession(user)
+      const done = run.pass('guard', 'implementer', 'sonnet', { body, extra })
+      assert.equal(run.state.log.guard.risk, 'medium', name)
+      assert.equal(done.meta.outcome, outcome, `${name} ${extra.length}`)
+      assert.notEqual(done.meta.completion?.status, 'verified', name)
+      if (outcome === 'review') assert.match(done.message, /Review cannot be skipped: a file it edits has a path word that may name sensitive code/, name)
+    }
+  }
+  // Haiku enviado mesmo assim recebe o checker, ou o final-gate sob cheap, nunca nenhuma revisão.
+  const haiku = deferSession({ review_policy: 'cheap', adaptive_review: 'off' })
+  const sent = haiku.pass('guard', 'worker', 'haiku', { body })
+  assert.equal(sent.meta.outcome, 'review')
+  assert.match(sent.message, /Send the result to cc-tiers:checker \(Sonnet\)/)
+  // Todo critério provado por comando ainda não deixa pular a revisão.
+  const proven = deferSession()
+  const provenSpec = 'Add pagination.\nCC_TIERS_SPEC_BEGIN\nChecks:\n- `npm test` passes\nCC_TIERS_SPEC_END'
+  assert.equal(proven.delegate('guard', 'implementer', 'sonnet', `${body}\n${provenSpec}`).deny, '')
+  const skipped = proven.apply('guard', 'implementer', 'sonnet', 'pass', { body: `${body}\n${provenSpec}`, extra: ['CC_TIERS_CRITERION: C1 pass - shown by npm test', 'CC_TIERS_CRITERION: C2 pass - npm test passes'] })
+  assert.equal(skipped.meta.outcome, 'deferred')
+  assert.doesNotMatch(skipped.message, /review skipped/)
+  // review_policy never continua o único jeito de pular.
+  assert.equal(deferSession({ review_policy: 'never' }).pass('guard', 'implementer', 'sonnet', { body }).meta.outcome, 'pass')
+})
+
+test('deferred review: a session that ends with a deferred task and no final-gate shows it unverified and the Stop hook reminds once', async () => {
+  const flow = deferSession()
+  assert.equal(flow.pass('list-a').meta.outcome, 'deferred')
+  const rendered = renderReport([flow.state])
+  assert.match(rendered, /\| list-a \|[^\n]*\| review deferred to final-gate, which did not run \|[^\n]*\| unverified \| low \|/)
+  assert.doesNotMatch(rendered, /\| verified \|/)
+  assert.match(tiers.openWork(flow.state), /list-a unverified: review deferred to final-gate, which did not run/)
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off' }
+    const file = tiers.sessionPath(path.join(dir, 'data'), 'sess-1')
+    mkdirSync(path.dirname(file), { recursive: true })
+    tiers.saveState(file, { ...flow.state, session_id: 'sess-1', active: { other: { role: 'implementer', files: ['src/x.js'], isolated: false, since: Date.now() } }, background: { 'agent-w': { role: 'implementer', prompt: 'CC_TIERS_TASK: other\nwork', at: Date.now() } } })
+    const stopOnce = (active = false) => {
+      const proc = run('stop.mjs', { session_id: 'sess-1', hook_event_name: 'Stop', stop_hook_active: active }, env)
+      assert.equal(proc.status, 0, proc.stderr)
+      return proc.stdout ? JSON.parse(proc.stdout) : null
+    }
+    assert.doesNotMatch(JSON.stringify(stopOnce()), /final-gate is due/, 'not while a writer runs')
+    const idle = sessionState(dir)
+    idle.active = {}
+    idle.background = {}
+    tiers.saveState(file, idle)
+    const first = stopOnce(true)
+    assert.equal(first.decision, 'block', 'it blocks even while a stop hook continues Claude')
+    assert.match(first.reason, /cc-tiers: final-gate is due before the final report\. list-a passed its gate with the review deferred to final-gate, so it is not verified yet\./)
+    assert.equal(stopOnce(), null, 'once for the same deferred tasks')
+    const more = sessionState(dir)
+    more.deferred['list-b'] = { tier: 'haiku', at: Date.now() }
+    tiers.saveState(file, more)
+    assert.match(stopOnce().reason, /list-a, list-b passed their gates/, 'a changed set reminds again')
+    assert.equal(stopOnce(), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('deferred review: a writer report cc-tiers does not count (an API error, no status) leaves the deferral, and final-gate still settles the task', () => {
+  for (const [name, event] of [
+    ['an API error', { kind: 'error', error: 'API Error: 529 overloaded', text: '' }],
+    ['a report with no status', { kind: 'report', error: '', text: 'CC_TIERS_TASK: list-a\nCC_TIERS_ROLE: implementer\nI ran out of turns.' }],
+  ]) {
+    const run = deferSession()
+    assert.equal(run.pass('list-a').meta.outcome, 'deferred', name)
+    const ignored = tiers.applyEvent(run.state, { id: `x-${name}`, tool_use_id: `x-${name}`, session_id: 's', role: 'implementer', prompt: 'CC_TIERS_TASK: list-a\nCC_TIERS_ROLE: implementer\nAdd pagination.', ...event }, run.routing)
+    tiers.logReport(run.state, ignored.meta)
+    assert.match(ignored.message, /did not count/, name)
+    assert.ok(run.state.deferred['list-a'], `${name}: still deferred`)
+    assert.match(tiers.finalGateReminder(run.state), /list-a passed its gate/, name)
+    assert.match(run.apply('final-gate', 'reviewer', 'opus', 'pass').message, /final-gate covered list-a/, name)
+    assert.equal(run.state.log['list-a'].completion, 'verified', name)
+  }
+})
+
+test('deferred review: the final-gate reminder stays silent, and marks nothing, while a review awaits its verdict, a researcher runs or a writer report waits for its gate', () => {
+  const cases = [
+    ['a final-gate review with no verdict', (run) => {
+      const silent = tiers.applyEvent(run.state, { kind: 'report', id: 'g1', agent_id: 'agent-g', tool_use_id: 'g1', session_id: 's', role: 'reviewer', prompt: 'CC_TIERS_TASK: final-gate\nReview the diff.', text: 'CC_TIERS_TASK: final-gate\nOut of turns.', error: '' }, run.routing)
+      assert.match(silent.message, /finished without CC_TIERS_STATUS/)
+      assert.equal(run.state.background['agent-g'].stops, 1)
+      assert.equal(tiers.reviewVerdictAsks(run.state).asks.length, 1)
+      return () => tiers.logReport(run.state, tiers.applyEvent(run.state, { kind: 'report', id: 'g2', agent_id: 'agent-g', tool_use_id: 'g2', session_id: 's', role: 'reviewer', prompt: 'CC_TIERS_TASK: final-gate\nReview the diff.', text: 'CC_TIERS_TASK: final-gate\nCC_TIERS_STATUS: fail\nCC_TIERS_REASON: the footer overlaps', error: '' }, run.routing).meta)
+    }],
+    ['a running background researcher', (run) => {
+      tiers.applyEvent(run.state, { kind: 'background', agent_id: 'agent-r', role: 'researcher', prompt: 'CC_TIERS_TASK: list-b\nResearch it.', session_id: 's' }, run.routing)
+      return () => { run.state.background['agent-r'].stops = 1 }
+    }],
+    ['a writer report parked for its Stop gate', (run) => {
+      run.state.awaiting.push({ id: 'p1', role: 'dispatcher', text: 'CC_TIERS_TASK: list-b\nCC_TIERS_STATUS: pass', parkedAt: Date.now() })
+      return () => { run.state.awaiting = [] }
+    }],
+  ]
+  for (const [name, open] of cases) {
+    const run = deferSession()
+    assert.equal(run.pass('list-a').meta.outcome, 'deferred', name)
+    const close = open(run)
+    assert.equal(tiers.finalGateReminder(run.state), '', name)
+    assert.equal(run.state.deferredReminded, undefined, `${name}: nothing marked while silent`)
+    close()
+    assert.match(tiers.finalGateReminder(run.state), /final-gate is due before the final report\. list-a passed its gate/, `${name}: it reminds once that ends`)
+  }
+})
+
+test('deferred review: a slug reopened with no rejection is open work again, and a task that depends on it waits', () => {
+  const run = deferSession()
+  assert.equal(run.pass('list-a').meta.outcome, 'deferred')
+  const dependent = (task) => run.delegate(task, 'implementer', 'sonnet', `CC_TIERS_DEPENDS: list-a\nAdd sorting to src/${task}.js`)
+  assert.equal(dependent('list-b').deny, '', 'a deferred dependency already passed its gate')
+  assert.equal(run.apply('list-b').meta.outcome, 'deferred')
+  assert.equal(run.delegate('list-a', 'implementer', 'sonnet', 'Add pagination to src/list-a.js\nAlso the footer').deny, '')
+  assert.equal(run.state.log['list-a'].status, 'open')
+  assert.doesNotMatch(renderReport([run.state]), /\| list-a \|[^\n]*review deferred to final-gate/)
+  assert.match(dependent('list-c').deny, /depends on list-a, which has not passed yet/)
+})
+
+test('deferred review: a final-gate that began before the deferral and rejected after it charges no failure to the task', () => {
+  const run = deferSession()
+  const launchedAt = Date.now() - 50000
+  assert.equal(run.pass('list-a').meta.outcome, 'deferred')
+  assert.equal(run.apply('final-gate', 'reviewer', 'opus', 'fail', { launchedAt }).meta.outcome, 'retry')
+  assert.equal(run.state.tasks['final-gate'].rejectedLaunch, launchedAt)
+  const reopened = run.delegate('list-a', 'implementer', 'sonnet', 'Add pagination to src/list-a.js\nFinal-gate finding: the footer')
+  assert.doesNotMatch(reopened.context, /counts that rejection/)
+  assert.equal(run.state.tasks['list-a'], undefined)
+  assert.equal(run.state.log['list-a'].failures, 0)
+})
+
+test('deferred review: the failure counted at reopening is learned and reported like a review rejection, settled tasks count as reviewed, and cheap keeps its own cycle after it', async () => {
+  const { summarize } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'insights.mjs')).href)
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const run = deferSession({ review_policy: 'cheap' })
+    const body = 'Add pagination to src/list-a.js'
+    assert.equal(tiers.checkDelegation(run.state, { subagent_type: 'cc-tiers:worker', prompt: `CC_TIERS_TASK: list-a\nCC_TIERS_TIER: haiku\nCC_TIERS_ROLE: worker\nCC_TIERS_RESEARCH: none - local change\n${DEFER_SPEC}\n${body}` }, run.routing, { projectDir: dir }).deny, '')
+    assert.equal(run.apply('list-a', 'worker', 'haiku', 'pass', { body }).meta.outcome, 'deferred')
+    assert.equal(run.pass('list-b').meta.outcome, 'pass', 'cheap gives an ordinary Sonnet pass no review')
+    assert.equal(run.apply('final-gate', 'reviewer', 'opus', 'fail', { emit: true }) !== '', true)
+    const reopened = tiers.checkDelegation(run.state, { subagent_type: 'cc-tiers:worker', prompt: `CC_TIERS_TASK: list-a\nCC_TIERS_TIER: haiku\nCC_TIERS_ROLE: worker\nCC_TIERS_RESEARCH: none - local change\n${DEFER_SPEC}\n${body}\nFinal-gate finding: the last page` }, run.routing, { projectDir: dir })
+    assert.match(reopened.context, /follows the normal cycle of review policy cheap, with no second deferral/)
+    assert.match(reopened.context, /cc-tiers recorded a Haiku failure for list-a/)
+    assert.equal(tiers.loadHistory(tiers.historyPath(dir)).entries.length, 1)
+    const own = run.state.events.filter((event) => event.task === 'list-a')
+    assert.ok(own.some((event) => event.type === 'review.done' && event.outcome === 'retry'))
+    assert.ok(own.some((event) => event.type === 'failure.diagnosed'))
+    assert.equal(run.state.log['list-a'].failures, 1)
+    assert.deepEqual(run.state.log['list-a'].reviews, ['reviewer'])
+    // Depois da reabertura, cheap dá ao Haiku o checker, não um segundo adiamento.
+    const retry = run.apply('list-a', 'worker', 'haiku', 'pass', { body })
+    assert.equal(retry.meta.outcome, 'review')
+    assert.match(retry.message, /Send the result to cc-tiers:checker \(Sonnet\)/)
+
+    // Tarefa concluída pelo final-gate emite uma vez o evento de revisão, e o insights a conta como revisada.
+    const flow = deferSession()
+    assert.equal(flow.pass('list-c').meta.outcome, 'deferred')
+    assert.equal(flow.pass('list-d').meta.outcome, 'deferred')
+    flow.apply('final-gate', 'reviewer', 'opus', 'pass', { emit: true })
+    for (const task of ['list-c', 'list-d']) assert.equal(flow.state.events.filter((event) => event.type === 'review.done' && event.task === task).length, 1, task)
+    const summary = summarize(flow.state.events.map((event) => ({ ...event, session: 's' })))
+    assert.equal(summary.stages.review.paid, 3, 'final-gate and the two tasks it covered')
+    assert.equal(summary.stages.review.skipped, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('deferred review: a task deferred in a session and covered by final-gate in its fork ends verified in the combined report, in any file order', () => {
+  const parent = deferSession()
+  assert.equal(parent.pass('list-a').meta.outcome, 'deferred')
+  const fork = deferSession()
+  for (const key of ['tasks', 'log', 'contracts', 'evidence', 'deferred']) fork.state[key] = structuredClone(parent.state[key])
+  // O adiamento da sessão mãe é anterior à conclusão no fork; a data fixa tira o empate no mesmo milissegundo.
+  parent.state.log['list-a'].updated = '2026-01-01T00:00:00.000Z'
+  assert.match(fork.apply('final-gate', 'reviewer', 'opus', 'pass').message, /final-gate covered list-a/)
+  for (const states of [[parent.state, fork.state], [fork.state, parent.state]]) {
+    const rendered = renderReport(states)
+    assert.match(rendered, /\| list-a \|[^\n]*\| done on sonnet \|[^\n]*\| verified \|/)
+    assert.doesNotMatch(rendered, /review deferred to final-gate/)
+  }
+  // A sessão mãe não vê o fork: o lembrete dela ainda nomeia a tarefa, pois ali o final-gate não rodou.
+  assert.match(tiers.finalGateReminder(parent.state), /list-a passed its gate/)
+})
+
+test('deferred review: a slug that finished verified in an old session and is deferred again in a new one is unverified in the combined report, in any file order', () => {
+  const old = deferSession()
+  old.pass('list-a')
+  assert.match(old.apply('final-gate', 'reviewer', 'opus', 'pass').message, /final-gate covered list-a/)
+  old.state.log['list-a'].updated = '2026-01-01T00:00:00.000Z'
+  const fresh = deferSession()
+  assert.equal(fresh.pass('list-a').meta.outcome, 'deferred')
+  for (const states of [[old.state, fresh.state], [fresh.state, old.state]]) {
+    const rendered = renderReport(states)
+    assert.match(rendered, /\| list-a \|[^\n]*review deferred to final-gate, which did not run[^\n]*\| unverified \|/)
+    assert.doesNotMatch(rendered, /\| list-a \|[^\n]*\| verified \|/)
+  }
+  // No empate de data fica a adiada: o relatório erra para unverified.
+  old.state.log['list-a'].updated = fresh.state.log['list-a'].updated
+  for (const states of [[old.state, fresh.state], [fresh.state, old.state]]) assert.match(renderReport(states), /\| list-a \|[^\n]*\| unverified \|/)
+})
+
+test('deferred review: a refused delegation of a deferred slug leaves it deferred, so final-gate still settles it', () => {
+  const run = deferSession()
+  assert.equal(run.pass('list-a').meta.outcome, 'deferred')
+  // Sem o modo de escrita guardado (estado de versão anterior), a tarefa segue o modo atual da sessão.
+  delete run.state.log['list-a'].writer
+  const opusWriter = tiers.mergeRouting(DEFAULTS, null, { writer: 'opus' })
+  const prompt = `CC_TIERS_TASK: list-a\nCC_TIERS_RESEARCH: none - local change\n${DEFER_SPEC}\nAdd pagination to src/list-a.js`
+  const refused = tiers.checkDelegation(run.state, { subagent_type: 'cc-tiers:implementer', prompt }, opusWriter)
+  assert.match(refused.deny, /writer mode is opus/)
+  assert.ok(run.state.deferred['list-a'], 'the deferral is back')
+  assert.equal(run.state.log['list-a'].status, 'deferred')
+  assert.match(tiers.finalGateReminder(run.state), /list-a passed its gate/)
+  assert.match(run.apply('final-gate', 'reviewer', 'opus', 'pass').message, /final-gate covered list-a/)
+  assert.equal(run.state.log['list-a'].completion, 'verified')
+})

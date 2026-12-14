@@ -47,12 +47,20 @@ function cell(value) {
   return String(value ?? '').replace(/\|/g, '\\|') || '—'
 }
 
+// Tarefa ainda adiada quando o relatório sai: nenhuma revisão a cobriu, então a conclusão dela fica unverified.
+const DEFERRED_STATUS = 'review deferred to final-gate, which did not run'
+
 export function renderReport(states) {
   const log = {}
   const cost = {}
   const spend = {}
   for (const state of states) {
-    for (const [task, entry] of Object.entries(state.log || {})) log[task] = entry
+    for (const [task, entry] of Object.entries(state.log || {})) {
+      const seen = own(log, task)
+      // Entre a entrada adiada e a de outra sessão vale a mais nova, em qualquer ordem de arquivo; no empate fica a adiada (unverified).
+      const stale = seen && (seen.status === 'deferred') !== (entry?.status === 'deferred') && (entry?.status === 'deferred' ? String(entry.updated || '') < String(seen.updated || '') : String(entry?.updated || '') <= String(seen.updated || ''))
+      if (!stale) log[task] = entry
+    }
     for (const [task, row] of Object.entries(state.cost || {})) {
       const current = own(cost, task) || { haiku: 0, sonnet: 0, opus: 0, opusRate: 0 }
       for (const key of [...TIERS, 'opusRate']) current[key] += Number(row?.[key]) || 0
@@ -80,7 +88,8 @@ export function renderReport(states) {
       .map(([tier, level]) => `${tier} ${level}`)
       .join(', ')
     const reviews = [...new Set(entry.reviews || [])].join(', ')
-    const status = `${entry.status === 'done' && entry.finished ? `done on ${entry.finished}` : entry.status}${entry.uncounted ? ` (${entry.uncounted} failure uncounted: spec corrected)` : ''}`
+    const ended = entry.status === 'deferred' ? DEFERRED_STATUS : entry.status === 'done' && entry.finished ? `done on ${entry.finished}` : entry.status
+    const status = `${ended}${entry.uncounted ? ` (${entry.uncounted} failure uncounted: spec corrected)` : ''}`
     lines.push(
       `| ${cell(task)} | ${cell((entry.tiers || []).join(' → '))} | ${entry.attempts ?? 0} | ${entry.escalations ?? 0} | ${cell(effort)} | ${cell(reviews)} | ${verifyCell(entry.verify, entry.hookErrors)} | ${cell(status)} | ${row ? dollars(costTotal(row)) : '—'} | ${row ? dollars(row.opusRate) : '—'} | ${cell(entry.risk)} | ${cell(entry.completion)} | ${cell(entry.confidence)} | ${minutes(entry.durationMs)} |`,
     )

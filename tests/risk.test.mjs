@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { RISK_LEVELS, TEXT_KEYWORD_FACTOR, riskRank, assessRisk, isSensitivePath, testsAvailableIn } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'risk.mjs')).href)
+const { AMBIGUOUS_PATH_FACTOR, RISK_LEVELS, TEXT_KEYWORD_FACTOR, riskRank, assessRisk, isSensitivePath, testsAvailableIn } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'risk.mjs')).href)
 
 const dims = (input) => assessRisk(input).dimensions
 const withTests = { testsAvailable: true }
@@ -309,4 +309,9 @@ test('login alone makes a path critical, past-tense data wording counts, and a n
   assert.deepEqual(result.factors.filter((f) => f.startsWith('sensitive path')), ['sensitive path: src/ui/Login.vue'])
   assert.ok(assessRisk({ text: 'we dropped the table', testsAvailable: true }).dimensions.sensitivity >= 2)
   assert.equal(assessRisk(null).level, assessRisk().level)
+})
+
+test('the ambiguous path factor starts with the exported prefix, which routing and review match on', () => {
+  assert.equal(AMBIGUOUS_PATH_FACTOR, 'ambiguous word in path, no other signal: ')
+  assert.deepEqual(assessRisk({ text: 'fix typo', files: ['app/Http/Middleware/SessionGuard.php'], ...withTests }).factors, [`${AMBIGUOUS_PATH_FACTOR}app/Http/Middleware/SessionGuard.php`])
 })

@@ -4645,8 +4645,8 @@ test('adaptive review: a Haiku pass under cheap skips the checker only when it q
   assert.equal(done.meta.outcome, 'pass')
   assert.match(done.message, ADAPTIVE_MESSAGE)
   const declared = adaptivePass({ ...haiku, spec: 'CC_TIERS_SPEC_BEGIN\nCriteria:\n- The list is paginated (request)\nCC_TIERS_SPEC_END', lines: ['CC_TIERS_CRITERION: C1 pass - looked fine'] })
-  assert.equal(declared.meta.outcome, 'review')
-  assert.match(declared.message, /Send the result to cc-tiers:checker \(Sonnet\)/)
+  assert.equal(declared.meta.outcome, 'deferred')
+  assert.match(declared.message, /its review is deferred to final-gate/)
 })
 
 test('adaptive review: what disqualifies a pass still goes to review', () => {
@@ -4654,17 +4654,12 @@ test('adaptive review: what disqualifies a pass still goes to review', () => {
   const functionalOnly = 'CC_TIERS_SPEC_BEGIN\nCriteria:\n- The list is paginated (request)\nCC_TIERS_SPEC_END'
   const sensitive = { changed: ['.env'], sensitive: [{ file: '.env', why: 'environment file' }], outOfScope: [] }
   const cases = [
-    ['medium risk', { prepare: (state) => { state.log.paging.risk = 'medium' } }],
     ['a review keyword factor', { prepare: (state) => { state.log.paging.factors = [KEYWORD_FACTOR] } }],
     ['a flagged sensitive file', { workspace: sensitive }],
     ['a review keyword only in the report', { lines: [ADAPTIVE_PROVEN, 'It also reads the authentication header.'] }],
     ['an Opus writer', { role: 'architect', tier: 'opus' }],
-    ['a criterion only declared', { spec: functionalOnly, lines: ['CC_TIERS_CRITERION: C1 pass - looked fine'] }],
-    ['a criterion left unreported', { spec: functionalOnly, lines: [] }],
-    ['an unverifiable criterion', { spec: functionalOnly, lines: ['CC_TIERS_CRITERION: C1 unverifiable - needs a live service'] }],
     ['a flaky gate', { gate: { ...ADAPTIVE_GATE, flaky: ['npm test'] } }],
     ['an unvalidated command', { gate: { ...ADAPTIVE_GATE, unverified: [{ raw: 'npm run lint', reason: 'budget exhausted: npm run lint' }] } }],
-    ['no spec criteria', { spec: noCriteria, lines: [] }],
     ['a hook error on the task', { prepare: (state) => { state.log.paging.hookErrors = 1 } }],
     ['review_policy always', { user: { review_policy: 'always' } }],
     ['adaptive_review off', { user: { adaptive_review: 'off' } }],
@@ -4673,6 +4668,20 @@ test('adaptive review: what disqualifies a pass still goes to review', () => {
     const done = adaptivePass(options)
     assert.equal(done.meta.outcome, 'review', name)
     assert.match(done.message, /Send the result to cc-tiers:reviewer \(Opus\)/, name)
+    assert.doesNotMatch(done.message, ADAPTIVE_MESSAGE, name)
+  }
+  // Primeira tentativa limpa que só não cumpre o que o pulo exige (risco baixo, todo critério provado) adia a revisão para o final-gate.
+  const deferredCases = [
+    ['medium risk', { prepare: (state) => { state.log.paging.risk = 'medium' } }],
+    ['a criterion only declared', { spec: functionalOnly, lines: ['CC_TIERS_CRITERION: C1 pass - looked fine'] }],
+    ['a criterion left unreported', { spec: functionalOnly, lines: [] }],
+    ['an unverifiable criterion', { spec: functionalOnly, lines: ['CC_TIERS_CRITERION: C1 unverifiable - needs a live service'] }],
+    ['no spec criteria', { spec: noCriteria, lines: [] }],
+  ]
+  for (const [name, options] of deferredCases) {
+    const done = adaptivePass(options)
+    assert.equal(done.meta.outcome, 'deferred', name)
+    assert.match(done.message, /its review is deferred to final-gate/, name)
     assert.doesNotMatch(done.message, ADAPTIVE_MESSAGE, name)
   }
 })
@@ -4687,7 +4696,7 @@ function adaptiveRetry({ reviewRole, user = {}, role = 'implementer', tier = 'so
     tiers.applyEvent(state, { kind: 'report', id, tool_use_id: id, session_id: 's', role: reportRole, prompt: reportPrompt, text, error: '', gate }, routing)
   assert.equal(tiers.checkDelegation(state, { subagent_type: `cc-tiers:${role}`, prompt }, routing).deny, '')
   const first = report('r1', writerText('CC_TIERS_CRITERION: C1 pass - looked fine'))
-  assert.equal(first.meta.outcome, 'review')
+  assert.equal(first.meta.outcome, 'deferred')
   const reviewText = ['CC_TIERS_TASK: paging', `CC_TIERS_TIER: ${reviewRole === 'checker' ? 'sonnet' : 'opus'}`, `CC_TIERS_ROLE: ${reviewRole}`, 'CC_TIERS_STATUS: fail', `CC_TIERS_REASON: ${rejection}`].join('\n')
   const rejected = report('v1', reviewText, reviewRole, `CC_TIERS_TASK: paging\nCC_TIERS_ROLE: ${reviewRole}\nreview it`, undefined)
   assert.equal(rejected.meta.outcome, 'retry')
@@ -4932,7 +4941,8 @@ test('telemetry: a skip forced back to review by the floor records no review.ski
   for (const [name, options] of cases) {
     const state = adaptivePass({ ...options, apply: emitting })
     assert.ok(!eventTypes(state).includes('review.skipped'), name)
-    assert.ok(state.tasks.paging, `${name}: the task still waits for its review`)
+    // Só o passe de risco médio adia a revisão para o final-gate; arquivo sensível e risco crítico mantêm a revisão própria.
+    assert.ok((name === 'a medium risk under adaptive' ? state.deferred : state.tasks).paging, `${name}: the task still waits for its review`)
   }
 })
 

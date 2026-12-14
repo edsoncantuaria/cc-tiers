@@ -31,7 +31,7 @@ import { checkParallel, declaredFiles, overlaps, pruneActive, registerActive, re
 import { availableChecks, parseProfile, profileSettings, readScripts, reviewRequired, selectChecks } from './policy.mjs'
 import { readHookErrors, recordHookError, taskOf } from './integrity.mjs'
 import { clip } from './redact.mjs'
-import { KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, riskRank, testsAvailableIn } from './risk.mjs'
+import { AMBIGUOUS_PATH_FACTOR, KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, riskRank, testsAvailableIn } from './risk.mjs'
 import { parseTelemetry, recordEvent, telemetryPath } from './telemetry.mjs'
 import { PROJECT_FILE, attemptChanges, git, outOfScope, sensitiveFiles, treeFingerprint, validateState, workspaceSnapshot } from './workspace.mjs'
 import { findingsNote, fold, gateFailure, gateMessage, isBlocking, judgeFindings, parseFindings, parseVerify, reviewMessage, runGate } from './verify.mjs'
@@ -805,7 +805,7 @@ export function noteFailure(history, { tier = 'haiku', task, prompt, reason, now
 
 /**
  * Classify one task description.
- * because is one of: ceiling, orchestration, trivial, default, opus-phrase, history, risky, risk, hard, writer, complex, budget.
+ * because is one of: ceiling, orchestration, trivial, default, opus-phrase, history, risky, risk, ambiguous, hard, writer, complex, budget.
  * risk is the taskRisk assessment the decision used.
  * effort is the level the first attempt runs at, or null when the ladder is off.
  */
@@ -838,6 +838,8 @@ export function taskRisk(text, routing, { history = null, projectDir = '' } = {}
   })
 }
 
+const ambiguousPath = (factors) => (factors || []).some((factor) => factor.startsWith(AMBIGUOUS_PATH_FACTOR))
+
 function classify(text, routing, { history, conserve, ceiling, projectDir, risk = null }) {
   if (ceiling) return { tier: 'opus', agent: SCOPED.orchestrator, because: 'ceiling' }
   let tier = 'sonnet'
@@ -869,6 +871,11 @@ function classify(text, routing, { history, conserve, ceiling, projectDir, risk 
   if (tier === 'haiku' && risk && riskRank(risk.level) >= riskRank('high')) {
     tier = 'sonnet'
     because = 'risk'
+  }
+  // Palavra ambígua no caminho (session, token, schema) pode ser código sensível: fica médio, mas nunca vai ao Haiku.
+  if (tier === 'haiku' && ambiguousPath(risk?.factors)) {
+    tier = 'sonnet'
+    because = 'ambiguous'
   }
   if (routing.hardStart === 'opus' && tier === 'sonnet' && (isRisky(text, routing, { projectDir }) || risk?.level === 'critical')) {
     tier = 'opus'
@@ -1075,6 +1082,7 @@ export function openWork(state) {
         : `${task} at ${entry.tier} with ${(entry.failures || []).length} failure(s)`,
     )
   for (const [task, entry] of Object.entries(state.log || {})) if (entry?.status === 'in review') items.set(task, `${task} waiting for review`)
+  for (const task of Object.keys(state.deferred || {})) items.set(task, `${task} unverified: review deferred to final-gate, which did not run`)
   for (const task of Object.keys(state.active || {})) items.set(task, `${task} had a writer running`)
   for (const report of state.awaiting || []) items.set(`awaiting:${report.id}`, 'a ceiling pass waiting for its gate')
   if (!items.size) return ''
@@ -1627,6 +1635,8 @@ export function applyEvent(state, event, routing) {
     }
   }
 
+  // Só um relatório contado do escritor substitui o passe adiado: ele adia de novo se ainda se qualificar.
+  if (!REVIEW_ROLES.has(role) && state.deferred) delete state.deferred[task]
   let current = own(tasks, task)
   if (!current || typeof current !== 'object') current = { tier, failures: [], carried: [] }
   // final-gate has no writer attempt to supersede its rejection, so a passing review launched after it is a fresh look at the diff; one launched before it saw the rejected diff.
@@ -1646,6 +1656,7 @@ export function applyEvent(state, event, routing) {
     current = { ...current }
     delete current.rejected
     delete current.rejectedAt
+    delete current.rejectedLaunch
     delete current.judged
   }
   // A writer report that a passed review covered finishes the task with it; any other writer report ends that coverage.
@@ -1768,10 +1779,12 @@ export function applyEvent(state, event, routing) {
       }
     }
     meta.outcome = applied.outcome
+    // A revisão sob o próprio slug de uma tarefa adiada é a revisão dela: aprovada ou reprovada, a tarefa sai do adiamento.
+    if (applied.outcome !== 'review' && state.deferred) delete state.deferred[task]
     // A rejection sticks to the writer attempt it judged: a pass from another review of that attempt must not clear it.
     if (['retry', 'escalate', 'stop'].includes(applied.outcome)) {
       const judged = [...new Set([...(tasks[task]?.judged || []), ...attempts.map((item) => item.id)])].slice(-MAX_JUDGED)
-      tasks[task] = { ...tasks[task], rejected: true, ...(task === FINAL_GATE && !applied.stillRejected ? { rejectedAt: Date.now() } : {}), ...(judged.length ? { judged } : {}) }
+      tasks[task] = { ...tasks[task], rejected: true, ...(task === FINAL_GATE && !applied.stillRejected ? { rejectedAt: Date.now(), rejectedLaunch: reviewTime(event) } : {}), ...(judged.length ? { judged } : {}) }
     }
     if (applied.outcome === 'review' && !applied.covering) meta.floor = reviewFloor(state, task, routing, flagged)
     if (verdictless && !applied.stillRejected) applied.message = `Task ${task}: the review had no CC_TIERS_STATUS line but had blocking findings, so it counts as a failure. ${applied.message}`
@@ -1824,6 +1837,15 @@ export function applyEvent(state, event, routing) {
       message = adaptive
         ? `Task ${task} passed on ${tier}: review skipped: low risk, gate verified and every criterion proven by a command (adaptive_review). cc-tiers cleared its attempt counter.`
         : `Task ${task} passed on ${tier}. Review policy is ${routing.reviewPolicy} and no review is due. cc-tiers cleared its attempt counter.`
+    } else if (deferrable(state, task, routing, { role, tier, risky, floor })) {
+      // Adiar não é aprovar: contrato e evidência ficam até uma revisão cobrir a tarefa, e o horário separa o final-gate que a viu do que não viu.
+      meta.outcome = 'deferred'
+      delete tasks[task]
+      const deferred = state.deferred && typeof state.deferred === 'object' ? state.deferred : (state.deferred = {})
+      deferred[task] = { tier, at: Number(event.parkedAt) || Date.now() }
+      message =
+        `Task ${task} passed on ${tier} and its review is deferred to final-gate (${own(state.log, task).risk} risk, the gate verified every command). It is not verified until a review covers it. ` +
+        'Before the final report, send the whole integrated diff to cc-tiers:reviewer under CC_TIERS_TASK: final-gate; when it is the only writer task of the request, send it to review under its own slug instead.'
     } else {
       meta.outcome = 'review'
       current.tier = tier
@@ -1854,8 +1876,26 @@ export function applyEvent(state, event, routing) {
     const finished = finishTask(state, task, routing, { reviewed: REVIEW_ROLES.has(role) || reviewed, tier, seenUntil })
     meta.completion = finished.result
     message = `${message}\n${finished.line}`
+    if (task === FINAL_GATE && REVIEW_ROLES.has(role)) {
+      meta.settled = settleDeferred(state, routing, event)
+      if (meta.settled.length) message += `\nfinal-gate covered ${meta.settled.map((item) => item.task).join(', ')}, whose review was deferred to it:\n${meta.settled.map((item) => item.line).join('\n')}`
+    }
   }
   return { state, message: `${gateNote}${note}${message}`, meta }
+}
+
+/** O final-gate aprovado conclui como revisadas as tarefas adiadas antes de ele começar a julgar; as adiadas depois esperam o próximo. */
+function settleDeferred(state, routing, event) {
+  const launched = reviewTime(event)
+  const settled = []
+  for (const [task, item] of Object.entries(state.deferred || {})) {
+    if (!(Number(item?.at) <= launched)) continue
+    delete state.deferred[task]
+    logEntry(state, task).reviewLaunched = launchTime(event)
+    const finished = finishTask(state, task, routing, { reviewed: true, tier: item.tier, seenUntil: launchTime(event) })
+    settled.push({ task, tier: item.tier, completion: finished.result, line: finished.line })
+  }
+  return settled
 }
 
 /** A study has no writer, diff or attempt counter: its Opus review of the claims is only logged, and no failure, history or memory comes of it. */
@@ -1935,7 +1975,33 @@ function reviewFloor(state, task, routing, flagged) {
   const factors = own(state.log, task)?.factors || []
   if (factors.includes(KEYWORD_FACTOR) || factors.includes(TEXT_KEYWORD_FACTOR)) return 'it matches an Opus review keyword, so its review cannot be skipped'
   if (risk && reviewRequired(risk, routing.profile)) return `the ${routing.profile} profile reviews ${risk}-risk work`
+  // Último de propósito: é o único piso que o final-gate pode cumprir no lugar da revisão própria.
+  if (ambiguousPath(factors)) return AMBIGUOUS_FLOOR
   return ''
+}
+
+const AMBIGUOUS_FLOOR = 'a file it edits has a path word that may name sensitive code (session, token, schema)'
+
+/** Primeira tentativa limpa: sem erro de hook, falha, reprovação, escalada, desconto ou segunda delegação da tarefa. */
+function firstCleanPass(state, task) {
+  const entry = own(state.log, task)
+  // A hook that failed on this task may have skipped a gate or a count: it keeps its review.
+  if (!entry || Number(entry.hookErrors) > 0) return false
+  // A retry keeps its review: a rejection, an escalation or any earlier failed gate, counted or not (environment, respec, declared pre-existing), adds no risk factor, and the finding it left is still unchecked.
+  const open = own(state.tasks, task)
+  if (open?.rejected || open?.failures?.length || open?.carried?.length || open?.infra || open?.respecUncounted || open?.preexisting) return false
+  if (Number(entry.failures) > 0 || Number(entry.uncounted) > 0 || Number(entry.escalations) > 0) return false
+  // Only the task's first writer delegation qualifies: a second one follows something uncounted (a re-ask, an API error, a tier moved up early).
+  return !(Number(entry.calls) > 1 || Number(entry.redo) > 0)
+}
+
+/** Se a revisão própria do passe pode esperar o final-gate: escritor delegado abaixo do Opus, risco baixo ou médio, gate limpo e nenhum piso além do da palavra ambígua. */
+function deferrable(state, task, routing, { role, tier, risky, floor }) {
+  if (!routing.adaptiveReview || !['risky', 'cheap'].includes(routing.reviewPolicy)) return false
+  if (!DELEGATED_WRITERS.has(role) || tier === 'opus' || risky || (floor && floor !== AMBIGUOUS_FLOOR)) return false
+  if (!['low', 'medium'].includes(own(state.log, task)?.risk) || !firstCleanPass(state, task)) return false
+  const gate = own(state.evidence, task)?.gate
+  return gate?.status === 'pass' && !gate.flaky.length && !gate.unverified.length
 }
 
 /**
@@ -1943,20 +2009,8 @@ function reviewFloor(state, task, routing, flagged) {
  * low risk with no review keyword, sensitive file or floor, a gate that verified every command, and a spec whose every criterion a verified command proves.
  */
 function adaptiveSkip(state, task, routing, { role, tier, risky, floor }) {
-  if (!routing.adaptiveReview || !['risky', 'cheap'].includes(routing.reviewPolicy)) return false
-  if (!DELEGATED_WRITERS.has(role) || tier === 'opus' || risky || floor) return false
-  const entry = own(state.log, task)
-  // A hook that failed on this task may have skipped a gate or a count: it keeps its review.
-  if (entry?.risk !== 'low' || Number(entry.hookErrors) > 0) return false
-  // A retry keeps its review: a rejection, an escalation or any earlier failed gate, counted or not (environment, respec, declared pre-existing), adds no risk factor, and the finding it left is still unchecked.
-  const open = own(state.tasks, task)
-  if (open?.rejected || open?.failures?.length || open?.carried?.length || open?.infra || open?.respecUncounted || open?.preexisting) return false
-  if (Number(entry.failures) > 0 || Number(entry.uncounted) > 0 || Number(entry.escalations) > 0) return false
-  // Only the task's first writer delegation qualifies: a second one follows something uncounted (a re-ask, an API error, a tier moved up early).
-  if (Number(entry.calls) > 1 || Number(entry.redo) > 0) return false
+  if (floor || own(state.log, task)?.risk !== 'low' || !deferrable(state, task, routing, { role, tier, risky, floor })) return false
   const evidence = own(state.evidence, task)
-  const gate = evidence?.gate
-  if (gate?.status !== 'pass' || gate.flaky.length || gate.unverified.length) return false
   const criteria = evaluateCriteria(own(state.contracts, task), { reports: evidence.reports, verified: evidence.verified, repro: evidence.repro, scripts: evidence.scripts })
   return criteria.length > 0 && criteria.every((item) => item.state === 'pass' && item.evidenced)
 }
@@ -2103,7 +2157,7 @@ function parkedFor(state, task, before = '', launched = 0) {
 function writerTier(state, task) {
   const parked = parkedFor(state, task).pop()
   if (parked && TIERS.includes(ROLES[parked.role])) return ROLES[parked.role]
-  const counted = own(state.tasks, task)?.tier
+  const counted = own(state.tasks, task)?.tier ?? own(state.deferred, task)?.tier
   if (TIERS.includes(counted)) return counted
   const logged = own(state.log, task)?.tiers
   const last = Array.isArray(logged) ? logged[logged.length - 1] : ''
@@ -2372,19 +2426,30 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
     isolated,
     depends: String(headers.DEPENDS || '').split(',').map(slug).filter(Boolean),
     maxParallel: routing.maxParallel ?? 0,
-    done: (name) => own(state.log, name)?.status === 'done',
+    // A dependência adiada já passou no gate: esperar a revisão dela travaria a tarefa até o final-gate.
+    done: (name) => ['done', 'deferred'].includes(own(state.log, name)?.status),
     known: (name) => Boolean(own(state.tasks, name) || own(state.log, name) || own(state.active, name) || own(state.contracts, name)),
     now,
   })
   if (!parallel.ok) return refuse(`cc-tiers: ${parallel.reason}`)
 
+  const wasDeferred = own(state.deferred, task)
+  const reopened = reopenDeferred(state, task, routing, { prompt: stripBriefs(prompt), projectDir })
+  // Recusada a delegação, nenhum escritor refaz o trabalho: o passe adiado sem reprovação volta a esperar o final-gate.
+  const refuseReopened = (message) => {
+    if (wasDeferred && !reopened) {
+      state.deferred[task] = wasDeferred
+      logEntry(state, task).status = 'deferred'
+    }
+    return refuse(message)
+  }
   const tier = ROLES[role]
   const tasks = state.tasks || (state.tasks = {})
   let current = own(tasks, task)
-  const notes = []
+  const notes = reopened ? [reopened] : []
   if (current && typeof current === 'object' && TIERS.includes(current.tier)) {
     if (TIER_RANK[tier] < TIER_RANK[current.tier]) {
-      return refuse(
+      return refuseReopened(
         `cc-tiers: task ${task} already escalated to ${current.tier}. Delegate it to ${implementerFor(current.tier)} with the failure notes, not to ${scoped}.`,
       )
     }
@@ -2404,17 +2469,18 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
     current = null
     const decision = decideTier(routed, { ...routing, writer: mode }, { history, conserve: routing.conserve === true, projectDir })
     if ((role === 'worker' || role === 'implementer') && decision.because === 'writer') {
-      return refuse(
+      return refuseReopened(
         `cc-tiers: writer mode is opus, so ${task} is implemented as an Opus attempt: ${implementerFor('opus')}, not ${scoped}. ` +
           `Research it and write its spec as usual, then open the attempt with a Bash heredoc that starts with ${ATTEMPT_OPEN}; review stays as usual.`,
       )
     }
-    if (role === 'worker' && ['history', 'risky', 'complex', 'risk'].includes(decision.because)) {
+    if (role === 'worker' && ['history', 'risky', 'complex', 'risk', 'ambiguous'].includes(decision.because)) {
       const why = {
         history: 'a similar task already failed on Haiku in this project',
         risky: 'it matches an Opus review keyword',
         complex: `its complexity score is ${assessComplexity(routed, routing, { projectDir }).signals.join(', ')}`,
         risk: `its risk is ${decision.risk.level} (${decision.risk.factors.slice(0, 3).join(', ')})`,
+        ambiguous: `a file it edits may be sensitive (${decision.risk.factors.find((factor) => factor.startsWith(AMBIGUOUS_PATH_FACTOR))})`,
       }[decision.because]
       notes.push(`cc-tiers routing hint: ${task} looks like Sonnet work because ${why}. Prefer cc-tiers:implementer next time.`)
     }
@@ -2443,6 +2509,31 @@ export function checkDelegation(state, toolInput, routing, { history = null, pro
   let updated = effort.level ? { ...input, effort: effort.level } : null
   if (extra) updated = { ...(updated || input), prompt: `${stripInjected(prompt).trimEnd()}\n\n${extra}` }
   return { deny: '', context: notes.join('\n'), input: updated }
+}
+
+/** Reabre a tarefa adiada que volta a um escritor; se o final-gate a reprovou depois do adiamento, conta essa reprovação como falha no nível que a escreveu. */
+function reopenDeferred(state, task, routing, { prompt, projectDir }) {
+  const deferred = own(state.deferred, task)
+  if (!deferred) return ''
+  delete state.deferred[task]
+  // Reaberta, a tarefa volta a ser trabalho em curso: o relatório não a mostra adiada e quem depende dela espera.
+  logEntry(state, task).status = 'open'
+  const gate = own(state.tasks, FINAL_GATE)
+  // Só o final-gate que começou a julgar depois do adiamento viu este trabalho e pode cobrar a falha dele.
+  if (!gate?.rejected || !(Number(gate.rejectedLaunch) >= Number(deferred.at))) return ''
+  // A nota do final-gate é `<tier>/<role>: <motivo>` mais o detalhe: o motivo e o detalhe passam para a falha da tarefa.
+  const [first = '', ...detail] = String([...(gate.carried || []), ...(gate.failures || [])].at(-1) || '').split('\n')
+  const reason = clip(`final-gate rejected the integrated diff: ${first.replace(/^[a-z]+\/[a-z]+: /, '') || 'no reason given'}`, MAX_REASON)
+  const applied = applyFailure(state.tasks, task, { tier: deferred.tier, failures: [], carried: [] }, deferred.tier, 'reviewer', reason, routing, detail.join('\n'), { source: 'review' })
+  const meta = { ...emptyMeta({ role: 'reviewer', prompt }), task, tier: deferred.tier, outcome: applied.outcome, reason, haikuFailure: applied.haikuFailure, sonnetEscalated: applied.sonnetEscalated === true, diagnosis: applied.diagnosis }
+  const ctx = { routing, projectDir }
+  logReport(state, meta)
+  emitEvents(state, meta, task, ctx)
+  if (routing.memory && projectDir) rememberOutcome(ctx, state, meta, task)
+  return (
+    `cc-tiers: final-gate rejected the integrated diff after ${task} was deferred to it, so this delegation reopens ${task} and counts that rejection as its failure; ` +
+    `from here it follows the normal cycle of review policy ${routing.reviewPolicy}, with no second deferral.\n${applied.message}${learnFailure(ctx, task, meta)}`
+  )
 }
 
 /** Keeps the first spec a task was delegated with; a later attempt may add criteria, never drop or reword one silently. */
@@ -3768,7 +3859,7 @@ export function withSession(ctx, payload, fn) {
 const NEW_SESSION_SOURCES = new Set(['startup', 'clear', 'fork'])
 
 /** What a fork carries from its parent: the task records. Agents, parked reports and dedupe lists stay with the parent, which still runs. */
-const FORK_KEYS = ['tasks', 'log', 'contracts', 'evidence', 'researched', 'completions', 'snapshots', 'depends']
+const FORK_KEYS = ['tasks', 'log', 'contracts', 'evidence', 'researched', 'completions', 'snapshots', 'depends', 'deferred']
 
 /** The rows at the head of a transcript, parsed; a torn last line is skipped. */
 function headRows(file, bytes) {
@@ -4171,6 +4262,24 @@ export function reviewVerdictAsks(state) {
 
 export const agentEntry = (state, agentId) => own(state.background, agentId) || own(state.finished, agentId)
 
+/** Lembra no Stop que o final-gate falta: só com a sessão parada, sem tarefa aberta, e uma vez por conjunto de tarefas adiadas. */
+export function finalGateReminder(state) {
+  const deferred = Object.keys(state.deferred || {}).sort()
+  if (!deferred.length) return ''
+  const agents = [...Object.values(state.background || {}), ...Object.values(state.finished || {})]
+  // Calado, sem marcar o conjunto, enquanto um subagente roda, um relatório espera o gate ou uma revisão espera o veredito.
+  if (Object.keys(state.active || {}).length || (state.awaiting || []).length || agents.some(agentRuns)) return ''
+  if (Object.values(state.background || {}).some((launch) => REVIEW_ROLES.has(launch?.role) && awaitsVerdict(state, launch))) return ''
+  if (Object.keys(state.tasks || {}).some((task) => task !== FINAL_GATE && own(state.log, task)?.status !== 'stopped')) return ''
+  const key = deferred.join(',')
+  if (state.deferredReminded === key) return ''
+  state.deferredReminded = key
+  return (
+    `cc-tiers: final-gate is due before the final report. ${deferred.join(', ')} passed ${deferred.length === 1 ? 'its gate' : 'their gates'} with the review deferred to final-gate, so ${deferred.length === 1 ? 'it is' : 'they are'} not verified yet. ` +
+    'Send the whole integrated diff to cc-tiers:reviewer under CC_TIERS_TASK: final-gate; a request with a single writer task sends that task to review under its own slug.'
+  )
+}
+
 /** An agent runs until its first stop, and again from a SendMessage resume (resumedAt) until it stops once more (stoppedAt). */
 const agentRuns = (launch) => !launch?.stops || Number(launch.resumedAt) > (Number(launch.stoppedAt) || 0)
 
@@ -4393,38 +4502,7 @@ export function processReport(ctx, state, event, usage = null) {
   }
   if (!applied.meta.planner) emitEvents(state, applied.meta, task, ctx)
   if (!applied.meta.planner && ctx.routing.memory && ctx.projectDir) rememberOutcome(ctx, state, applied.meta, task)
-  if (applied.meta.haikuFailure && ctx.routing.learn && ctx.projectDir) {
-    const file = historyPath(ctx.projectDir)
-    const written = withLock(file, (held) => {
-      if (!held) return false
-      const history = noteHaikuFailure(loadHistory(file), {
-        task,
-        prompt: applied.meta.prompt,
-        reason: applied.meta.reason,
-      })
-      saveHistory(file, history)
-      return true
-    }, NESTED_LOCK_WAIT_MS)
-    ensureHistoryIgnored(ctx.projectDir)
-    if (written) message += `\ncc-tiers recorded a Haiku failure for ${task}. Similar tasks will start on Sonnet.`
-  }
-  if (applied.meta.sonnetEscalated && ctx.routing.learn && ctx.projectDir) {
-    const file = historyPath(ctx.projectDir)
-    const written = withLock(file, (held) => {
-      if (!held) return false
-      const history = noteFailure(loadHistory(file), {
-        tier: 'sonnet',
-        task,
-        prompt: applied.meta.prompt,
-        reason: applied.meta.reason,
-      })
-      saveHistory(file, history)
-      return true
-    }, NESTED_LOCK_WAIT_MS)
-    ensureHistoryIgnored(ctx.projectDir)
-    const top = effortTop(ctx.routing, 'sonnet', { conserve: ctx.routing.conserve === true })
-    if (written) message += `\ncc-tiers recorded that ${task} escalated past Sonnet. Similar tasks will start on Sonnet${top ? ` at effort ${top}` : ''}.`
-  }
+  message += learnFailure(ctx, task, applied.meta)
   if (applied.meta.planner) return ''
   if (ctx.ccCost && task && own(state.spend, task)) {
     const line = formatTaskSpend(task, own(state.spend, task))
@@ -4440,6 +4518,44 @@ export function processReport(ctx, state, event, usage = null) {
       message = message ? `${message}\ncc-tiers: ${budgetMessage(task, spent)}` : `cc-tiers: ${budgetMessage(task, spent)}`
       queueEvent(state, { type: 'budget.warning', task, status: spent.state, costUsd: spent.estimated.usd, calls: spent.measured.calls })
     }
+  }
+  return message
+}
+
+/** O que o projeto aprende com uma falha contada: Haiku que falhou e Sonnet que escalou; devolve as linhas para a mensagem. */
+function learnFailure(ctx, task, meta) {
+  let message = ''
+  if (meta.haikuFailure && ctx.routing.learn && ctx.projectDir) {
+    const file = historyPath(ctx.projectDir)
+    const written = withLock(file, (held) => {
+      if (!held) return false
+      const history = noteHaikuFailure(loadHistory(file), {
+        task,
+        prompt: meta.prompt,
+        reason: meta.reason,
+      })
+      saveHistory(file, history)
+      return true
+    }, NESTED_LOCK_WAIT_MS)
+    ensureHistoryIgnored(ctx.projectDir)
+    if (written) message += `\ncc-tiers recorded a Haiku failure for ${task}. Similar tasks will start on Sonnet.`
+  }
+  if (meta.sonnetEscalated && ctx.routing.learn && ctx.projectDir) {
+    const file = historyPath(ctx.projectDir)
+    const written = withLock(file, (held) => {
+      if (!held) return false
+      const history = noteFailure(loadHistory(file), {
+        tier: 'sonnet',
+        task,
+        prompt: meta.prompt,
+        reason: meta.reason,
+      })
+      saveHistory(file, history)
+      return true
+    }, NESTED_LOCK_WAIT_MS)
+    ensureHistoryIgnored(ctx.projectDir)
+    const top = effortTop(ctx.routing, 'sonnet', { conserve: ctx.routing.conserve === true })
+    if (written) message += `\ncc-tiers recorded that ${task} escalated past Sonnet. Similar tasks will start on Sonnet${top ? ` at effort ${top}` : ''}.`
   }
   return message
 }
@@ -4467,12 +4583,22 @@ function emitEvents(state, meta, task, ctx) {
     queueEvent(state, { ...base, type: 'failure.diagnosed', category: meta.diagnosis.category, confirmed: meta.diagnosis.confirmed, outcome: meta.outcome })
   }
   if (meta.outcome === 'escalate') queueEvent(state, { ...base, type: 'escalated', because: meta.diagnosis?.category || 'attempts' })
+  const totals = taskTotals(state, task, entry)
+  if (meta.outcome === 'pass') queueEvent(state, { ...base, ...totals, type: 'task.passed', status: meta.completion?.status, confidence: meta.completion?.confidence })
+  if (meta.outcome === 'stop' && !meta.stillRejected) queueEvent(state, { ...base, ...totals, type: 'task.stopped' })
+  for (const item of meta.settled || []) {
+    const settled = own(state.log, item.task) || {}
+    const reviewed = { task: item.task, tier: item.tier, role: meta.role, risk: settled.risk }
+    queueEvent(state, { ...reviewed, type: 'review.done', outcome: 'pass' })
+    queueEvent(state, { ...reviewed, ...taskTotals(state, item.task, settled), type: 'task.passed', status: item.completion.status, confidence: item.completion.confidence })
+  }
+}
+
+function taskTotals(state, task, entry) {
   const cost = costTotal(own(state.cost, task))
   const spend = own(state.spend, task)
   const tokens = spend ? TIERS.reduce((sum, tier) => sum + (Number(spend[tier]) || 0), 0) : undefined
-  const totals = { costUsd: cost || undefined, costEstimated: true, tokens, durationMs: Number(entry.durationMs) || undefined, calls: Number(entry.calls) || undefined, mode: entry.writer }
-  if (meta.outcome === 'pass') queueEvent(state, { ...base, ...totals, type: 'task.passed', status: meta.completion?.status, confidence: meta.completion?.confidence })
-  if (meta.outcome === 'stop' && !meta.stillRejected) queueEvent(state, { ...base, ...totals, type: 'task.stopped' })
+  return { costUsd: cost || undefined, costEstimated: true, tokens, durationMs: Number(entry.durationMs) || undefined, calls: Number(entry.calls) || undefined, mode: entry.writer }
 }
 
 /** Manifests a 'command' memory is tied to: when one changes, the record goes stale. */
@@ -4642,7 +4768,20 @@ export function logReport(state, meta, mode = '') {
   else if (meta.outcome === 'pass') {
     entry.status = 'done'
     entry.finished = meta.tier || ''
+  } else if (meta.outcome === 'deferred') {
+    // Até uma revisão a cobrir, a tarefa adiada conta como não verificada, também num relatório de sessão que terminou sem final-gate.
+    entry.status = 'deferred'
+    entry.completion = 'unverified'
+    entry.confidence = 'low'
   } else entry.status = 'open'
+  for (const item of meta.settled || []) {
+    const settled = logEntry(state, item.task)
+    settled.reviews.push(meta.role)
+    settled.status = 'done'
+    settled.finished = item.tier
+    settled.completion = item.completion.status
+    settled.confidence = item.completion.confidence
+  }
 }
 
 /** A re-ask is the user sending back a task already counted as done; the entry keeps only the count and when. */

@@ -12,6 +12,8 @@ export const RISK_LEVELS = ['low', 'medium', 'high', 'critical']
 export const TEXT_KEYWORD_FACTOR = 'risk keyword, no sensitive file named'
 /** A risk keyword with no proof the files are ordinary: still only high risk, since critical needs a sensitive path. */
 export const KEYWORD_FACTOR = 'risk keyword'
+/** Prefixo do fator de palavra ambígua no caminho: a tarefa nunca começa no Haiku e nunca termina sem revisão, a própria ou a do final-gate. */
+export const AMBIGUOUS_PATH_FACTOR = 'ambiguous word in path, no other signal: '
 
 // Whole words of a path, so docs/author.md or src/tokenizer.js are not sensitive; `.env` is matched as a file name.
 const SENSITIVE_WORDS = new Set([
@@ -130,7 +132,7 @@ function scoreRisk({ text, files, keywordRisk, complexity, history, testsAvailab
       factors.push(`sensitive path: ${file}`)
     } else if (kind === 'ambiguous') {
       sensitivity = Math.max(sensitivity, 1)
-      factors.push(`ambiguous word in path, no other signal: ${file}`)
+      factors.push(`${AMBIGUOUS_PATH_FACTOR}${file}`)
     }
   }
   if (sensitivity < 2 && anyMatch(hay, DATA_RES)) {

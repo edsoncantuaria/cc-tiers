@@ -534,3 +534,25 @@ test('the orchestrator runs on the session model and no prompt prefers the foreg
     assert.ok(text.includes('A subagent may run in the background: its report arrives as a notification, the hook counts it when the agent finishes, and until then you know nothing of its result: never report, assume or predict it.'), `${file} says what a background run means`)
   }
 })
+
+test('session prompts state the deferred review rule in the same words, after final-gate and before the code-review pass', () => {
+  const paragraphs = SESSION_PROMPTS.map((file) => {
+    const text = read(file)
+    const start = text.indexOf('Deferred review: under review policy `risky` or `cheap`')
+    assert.ok(start > text.indexOf('When a request had two or more writer tasks, run one more `cc-tiers:reviewer` call'), `${file} states it after the final-gate paragraph`)
+    assert.ok(start < text.indexOf('When `code_review` is on'), `${file} states it before the code-review pass`)
+    const paragraph = text.slice(start, text.indexOf('\n\n', start))
+    for (const needle of [
+      'is not reviewed on its own: the hook says its review is deferred to final-gate',
+      'A deferred task is not verified until final-gate or its own review passes, and final-gate cannot be skipped while any task is deferred',
+      'A request with a single writer task does not wait for final-gate: send that task to `cc-tiers:reviewer` under its own slug',
+      'A final-gate rejection goes back, as failure notes, to the slug that wrote the file of each finding: that delegation counts it as that task\'s failure',
+      'from then on the task follows the normal cycle of its review policy, with no second deferral: its own review under `risky`, and under `cheap` what `cheap` gives its tier',
+      'The final report lists the tasks final-gate covered',
+    ]) assert.ok(paragraph.includes(needle), `${file}: ${needle}`)
+    assert.ok(text.includes('- Deferred review: a pass that adaptive review does not finish waits for final-gate'), `${file} lists it beside adaptive review`)
+    return paragraph
+  })
+  assert.equal(new Set(paragraphs).size, 1, 'the three prompts use the same words')
+  assert.match(read('agents/orchestrator.md'), /^5\. Implement: [^\n]*you never implement a Haiku or Sonnet task yourself unless a `cc-tiers light path` or `cc-tiers small path` note says to do it yourself \(/m)
+})
