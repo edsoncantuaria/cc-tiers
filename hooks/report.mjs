@@ -54,7 +54,11 @@ export function renderReport(states) {
   const log = {}
   const cost = {}
   const spend = {}
+  const completions = {}
   for (const state of states) {
+    for (const [task, entry] of Object.entries(state.completions || {})) {
+      if (entry?.table && !(Number(own(completions, task)?.at) > Number(entry.at))) completions[task] = entry
+    }
     for (const [task, entry] of Object.entries(state.log || {})) {
       const seen = own(log, task)
       // Entre a entrada adiada e a de outra sessão vale a mais nova, em qualquer ordem de arquivo; no empate fica a adiada (unverified).
@@ -118,6 +122,7 @@ export function renderReport(states) {
   )
   const fresh = formatSpend(spend)
   if (fresh.length) lines.push('', 'cc-cost fresh tokens (input + cache write + output):', ...fresh.map((line) => `- ${line}`))
+  for (const entry of Object.values(completions)) lines.push('', entry.table)
   return `${lines.join('\n')}\n`
 }
 

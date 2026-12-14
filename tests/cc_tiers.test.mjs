@@ -1092,11 +1092,11 @@ test('a heredoc attempt reaches the gate, the evidence and the completion line l
       const message = tiers.withSession(ctx, { transcript_path: transcript }, (state) => {
         const counted = tiers.countParked(ctx, state, prepared)
         tiers.dropAwaiting(state, [prepared.id])
-        return counted
+        return [counted, tiers.takePending(state)].filter(Boolean).join('\n')
       })
       const state = tiers.withSession(ctx, {}, (s) => s)
       delete state.log['users-pagination']?.updated
-      return { gate: prepared.gate, message, tasks: state.tasks, evidence: state.evidence, log: state.log, awaiting: state.awaiting }
+      return { gate: prepared.gate, message, table: state.completions['users-pagination']?.table, tasks: state.tasks, evidence: state.evidence, log: state.log, awaiting: state.awaiting }
     }
     const asText = (text) => ({ type: 'text', text })
     for (const skip of [true, false]) {
@@ -1109,8 +1109,8 @@ test('a heredoc attempt reaches the gate, the evidence and the completion line l
     const finished = run('completion', attempt, body(true))
     assert.match(finished.message, /cc-tiers gate: users-pagination verified: node ok\.mjs/)
     assert.match(finished.message, /cc-tiers completion: users-pagination \w+ on opus/)
-    assert.match(finished.message, /\| C1 the page size is 20 \| pass \| declared \|/)
-    assert.match(finished.message, /\| C2 `node ok\.mjs` passes \| pass \| node ok\.mjs \|/)
+    assert.match(finished.table, /\| C1 the page size is 20 \| pass \| declared \|/)
+    assert.match(finished.table, /\| C2 `node ok\.mjs` passes \| pass \| node ok\.mjs \|/)
     const reviewed = run('evidence', attempt, body(false))
     assert.deepEqual(reviewed.evidence['users-pagination'].reports.map((item) => item.id), ['C1', 'C2'])
     assert.deepEqual(reviewed.evidence['users-pagination'].verified, ['node ok.mjs'])
@@ -1533,7 +1533,7 @@ test('a Haiku failure is recorded and the spend line uses the tool response', as
     const text = JSON.parse(proc.stdout).hookSpecificOutput.additionalContext
     assert.ok(text.includes('Retry on haiku'))
     assert.ok(text.includes('recorded a Haiku failure for users-pagination'))
-    assert.ok(text.includes('haiku 25 fresh tokens'))
+    assert.equal(text.includes('fresh tokens'), false, 'a failed attempt prints no spend: the task has not finished')
     assert.ok(readFileSync(path.join(project, '.git', 'info', 'exclude'), 'utf8').includes('.claude/cc-tiers-history.json'))
     assert.equal(existsSync(path.join(project, '.gitignore')), false)
     const history = JSON.parse(readFileSync(path.join(project, '.claude', 'cc-tiers-history.json'), 'utf8'))
@@ -1867,7 +1867,7 @@ test('a background agent is counted at SubagentStop and reported at Stop', async
     const decision = JSON.parse(end.stdout)
     assert.equal(decision.decision, 'block')
     assert.ok(decision.reason.includes('Retry on sonnet'))
-    assert.ok(decision.reason.includes('sonnet 150 fresh tokens'))
+    assert.equal(decision.reason.includes('fresh tokens'), false)
     const quiet = runHook('stop.mjs', { session_id: 'sess-1', hook_event_name: 'Stop', stop_hook_active: false }, env)
     assert.equal(quiet.stdout, '')
   } finally {
@@ -2551,7 +2551,7 @@ test('task cost is recorded without cc-cost, and the log feeds the report', asyn
     failed.tool_response.usage = { input_tokens: 1000, output_tokens: 500, model: 'claude-sonnet-5-5' }
     const first = runHook('after_agent.mjs', failed, env)
     const text = JSON.parse(first.stdout).hookSpecificOutput.additionalContext
-    assert.ok(text.includes('cc-tiers cost for users-pagination: about $0.0070'))
+    assert.equal(text.includes('cc-tiers cost'), false, 'a failed attempt prints no cost: the task has not finished')
     assert.equal(text.includes('fresh tokens'), false)
     runHook(
       'before_agent.mjs',
@@ -2560,7 +2560,8 @@ test('task cost is recorded without cc-cost, and the log feeds the report', asyn
     )
     const passed = event('c2', 'implementer', report('implementer', 'sonnet', 'pass', 'skip', 'green'), prompt)
     passed.tool_response.usage = { input_tokens: 1000, output_tokens: 500, model: 'claude-sonnet-5-5' }
-    runHook('after_agent.mjs', passed, env)
+    const done = runHook('after_agent.mjs', passed, env)
+    assert.ok(JSON.parse(done.stdout).hookSpecificOutput.additionalContext.includes('cc-tiers cost for users-pagination: about $0.014'), 'the finished task prints its cost once')
 
     const state = JSON.parse(readFileSync(path.join(dir, 'data', 'latest.json'), 'utf8'))
     assert.deepEqual(state.log['users-pagination'].tiers, ['sonnet'])
@@ -3259,7 +3260,7 @@ test('prepareReport runs outside the lock', async () => {
     assert.equal(readFileSync(bgOut, 'utf8'), 'false')
     state = JSON.parse(readFileSync(path.join(dir, 'data', 'session-sess-1.json'), 'utf8'))
     assert.equal(state.background['agent-9'], undefined)
-    assert.ok(state.pending.some((text) => text.includes('cc-tiers gate: users-pagination verified:')))
+    assert.ok(state.notes.some((text) => text.includes('cc-tiers gate: users-pagination verified:')))
     assert.equal(readdirSync(path.join(dir, 'data')).some((name) => name.endsWith('.lock') || name.endsWith('.tmp')), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -3297,8 +3298,10 @@ test('a ceiling pass waits for the Stop gate', async () => {
     tiers.dropAwaiting(state, ['row:later'])
     // Once gated and counted, the same id is a duplicate.
     const prepared = { kind: 'report', id: parked[0].id, role: parked[0].role, prompt: '', text: parked[0].text, gate: { status: 'pass', verified: ['npm test'], flaky: [], unverified: [], failure: null } }
-    assert.ok(tiers.processReport(ctx, state, prepared).includes('cc-tiers gate: users-pagination verified: npm test'))
+    assert.equal(tiers.processReport(ctx, state, prepared), '', 'a pass asks nothing: its text goes to the notes')
+    assert.ok(tiers.takePending(state).includes('cc-tiers gate: users-pagination verified: npm test'))
     assert.equal(tiers.processReport(ctx, state, prepared), '')
+    assert.equal(tiers.takePending(state), '')
     // A session-role pass without a gate still counts as before (only parking keeps it from arriving ungated).
     const plain = tiers.applyEvent(tiers.emptyState('s'), { kind: 'report', id: 'row:u2', role: 'dispatcher', prompt: '', text: CEILING('pass') }, defaultRouting())
     assert.equal(plain.meta.outcome, 'pass')
@@ -3391,14 +3394,16 @@ test('Stop skips the tree check while a background writer still runs', async () 
       writeFileSync(path.join(dir, 'data', `session-${session}.json`), JSON.stringify(state))
       const proc = runHook('stop.mjs', { session_id: session, hook_event_name: 'Stop', transcript_path: transcript, cwd: project, stop_hook_active: true }, env)
       assert.equal(proc.status, 0, proc.stderr)
-      return JSON.parse(proc.stdout).systemMessage
+      const notes = JSON.parse(readFileSync(path.join(dir, 'data', `session-${session}.json`), 'utf8')).notes.join('\n')
+      return { shown: JSON.parse(proc.stdout).systemMessage, notes }
     }
 
     const idle = stop('idle', false)
-    assert.ok(idle.includes('cc-tiers gate: users-pagination not validated: changed the tree: made.txt'), idle)
+    assert.equal(idle.shown, 'cc-tiers: users-pagination unverified · opus · changed the tree: made.txt')
+    assert.ok(idle.notes.includes('cc-tiers gate: users-pagination not validated: changed the tree: made.txt'), idle.notes)
     const busy = stop('busy', true)
-    assert.ok(busy.includes('cc-tiers gate: users-pagination verified: node writes.mjs'), busy)
-    assert.ok(busy.includes('cc-tiers gate: users-pagination tree check skipped: bg-writer still writing in this tree'), busy)
+    assert.ok(busy.notes.includes('cc-tiers gate: users-pagination verified: node writes.mjs'), busy.notes)
+    assert.ok(busy.notes.includes('cc-tiers gate: users-pagination tree check skipped: bg-writer still writing in this tree'), busy.notes)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -3432,7 +3437,9 @@ test('Stop holds the parked checks while a background review runs in the same tr
 
 test('Stop does not count a failing parked check when another task wrote in the tree after it was parked', async () => {
   const { out, state } = await stopOnState({ writtenAt: { 'other-task': Date.now() + 60000 } })
-  const message = out.reason || out.systemMessage
+  assert.equal(out.decision, undefined, 'a check excused by another writer asks nothing')
+  assert.match(out.systemMessage, /^cc-tiers: users-pagination unverified · opus · the tree changed under other-task after this attempt/)
+  const message = state.notes.join('\n')
   assert.match(message, /cc-tiers gate: users-pagination not validated: the tree changed under other-task after this attempt: node fail\.mjs failed \(exit 1\)/)
   assert.doesNotMatch(message, /not re-run/)
   assert.equal(state.tasks['users-pagination']?.failures?.length || 0, 0)
@@ -3446,7 +3453,7 @@ test('only another task that writes in the tree excuses a failing parked check: 
   assert.equal(reviewed.state.tasks['users-pagination'].failures.length, 1, 'a reviewer writes nothing in the tree')
   const written = await stopOnState({ awaiting: [later('implementer', 'agent-w')] })
   assert.equal(written.state.tasks['users-pagination']?.failures?.length || 0, 0)
-  assert.match(written.out.reason || written.out.systemMessage, /the tree changed under other-task after this attempt/)
+  assert.match(written.state.notes.join('\n'), /the tree changed under other-task after this attempt/)
 })
 
 test('a writer parked later that ran in its own worktree does not excuse a failing parked check', async () => {
@@ -3579,9 +3586,11 @@ test('a passing ceiling gate clears the counter', async () => {
     assert.equal(proc.status, 0, proc.stderr)
     assert.equal(readFileSync(probe, 'utf8'), 'false')
     const message = JSON.parse(proc.stdout).systemMessage
-    assert.ok(message.includes(`cc-tiers gate: users-pagination verified: node probe.mjs ${lock} ${probe}`), message)
-    assert.ok(message.includes('cleared its attempt counter'))
+    assert.ok(message.endsWith('cc-tiers: users-pagination verified · opus'), 'the summary closes what the user sees')
     const state = JSON.parse(readFileSync(path.join(dir, 'data', 'session-sess-1.json'), 'utf8'))
+    const notes = state.notes.join('\n')
+    assert.ok(notes.includes(`cc-tiers gate: users-pagination verified: node probe.mjs ${lock} ${probe}`), notes)
+    assert.ok(notes.includes('cleared its attempt counter'))
     assert.equal(state.tasks['users-pagination'], undefined)
     assert.equal(state.log['users-pagination'].attempts, 2)
     assert.deepEqual(state.awaiting, [])
@@ -4363,7 +4372,7 @@ test('a check run behind a cd by the gate evidences the criterion in the complet
   assert.equal(tiers.applyEvent(state, gateEvent('a', lintReport, LINT_GATE), routing).meta.outcome, 'review')
   const reviewed = apply(state, routing, 'b', 'reviewer', report('reviewer', 'opus', 'pass'))
   assert.match(reviewed.message, /Criteria with evidence: 2\/2\./)
-  assert.match(reviewed.message, /\| C2 `make lint` exits 0 \| pass \| cd e2e-suite && make lint \|/)
+  assert.match(state.completions['users-pagination'].table, /\| C2 `make lint` exits 0 \| pass \| cd e2e-suite && make lint \|/)
   assert.doesNotMatch(reviewed.message, /did not run/)
 })
 
@@ -4462,7 +4471,7 @@ test('an attempt heredoc that opens with the spec block makes it the contract it
     const message = tiers.withSession(ctx, { transcript_path: transcript }, (state) => {
       const counted = tiers.countParked(ctx, state, prepared)
       tiers.dropAwaiting(state, [prepared.id])
-      return counted
+      return [counted, tiers.takePending(state), state.completions['users-pagination'].table].join('\n')
     })
     assert.match(message, /Criteria with evidence: 1\/2/)
     assert.match(message, /\| C2 `node ok\.mjs` passes \| pass \| node ok\.mjs \|/)
@@ -4479,7 +4488,7 @@ test('a CC_TIERS_CRITERION line that does not read is named in a note and its cr
   const text = `${report('implementer', 'sonnet', 'pass')}\nCC_TIERS_CRITERION: C1 passed it\nCC_TIERS_VERIFY: npm test`
   const applied = tiers.applyEvent(state, gateEvent('x', text, { ...GATE_BASE, status: 'pass', verified: ['npm test'] }), routing)
   assert.match(applied.message, /could not read.*"CC_TIERS_CRITERION: C1 passed it"/)
-  assert.match(applied.message, /\| C1 the page size is 20 \| pending \|/)
+  assert.match(state.completions['users-pagination'].table, /\| C1 the page size is 20 \| pending \|/)
 })
 
 test('a session respec in the opening heredoc uncounts the failure that named the criteria it fixed, like a writer delegation', () => {

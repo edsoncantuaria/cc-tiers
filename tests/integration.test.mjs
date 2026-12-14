@@ -29,6 +29,8 @@ function event(id, role, text, prompt, extra = {}) {
 }
 
 const passGate = (verified = ['npm test']) => ({ status: 'pass', verified, flaky: [], unverified: [], failure: null, cached: [] })
+// O que o hook entrega ao modelo de um relatório contado: o que pede ação e as notas.
+const delivered = (state, act) => [act, tiers.takePending(state)].filter(Boolean).join('\n')
 
 test('config: new options default to today’s behavior and old configs still load', () => {
   const routing = routingWith()
@@ -422,11 +424,11 @@ test('completion: a pass with spec criteria prints a criteria table for the comm
   const reports = ['CC_TIERS_VERIFY: npm test', 'CC_TIERS_CRITERION: C1 pass - npm test', `CC_TIERS_CRITERION: C2 unverifiable - needs a live | gateway ${'and more '.repeat(20)}`]
   const done = tiers.applyEvent(state, event('t1', 'implementer', report('paging', 'implementer', 'sonnet', 'pass', reports), writer('paging'), { gate: passGate() }), routing)
   assert.equal(done.meta.outcome, 'pass')
-  const lines = done.message.split('\n')
-  const at = lines.findIndex((line) => line.startsWith('cc-tiers criteria for paging (paste into the commit or PR):'))
-  assert.match(lines[at - 1], /^cc-tiers completion: paging /, 'the table follows the completion line')
-  assert.deepEqual(lines.slice(at + 1, at + 4), ['| Criterion | Status | Evidence |', '| --- | --- | --- |', '| C1 The list is paginated | pass | npm test |'])
-  const unverifiable = /^\| C2 Page size defaults to 20 \| unverifiable \| (needs a live \\\| gateway .*…) \|$/.exec(lines[at + 4])
+  assert.doesNotMatch(done.message, /cc-tiers criteria for|\| Criterion \|/, 'the hook text carries no table')
+  const lines = state.completions.paging.table.split('\n')
+  assert.equal(lines[0], 'cc-tiers criteria for paging (paste into the commit or PR):')
+  assert.deepEqual(lines.slice(1, 4), ['| Criterion | Status | Evidence |', '| --- | --- | --- |', '| C1 The list is paginated | pass | npm test |'])
+  const unverifiable = /^\| C2 Page size defaults to 20 \| unverifiable \| (needs a live \\\| gateway .*…) \|$/.exec(lines[4])
   assert.ok(unverifiable, 'the evidence keeps its escaped pipe and is clipped')
   assert.equal(unverifiable[1].replace(/\\\|/g, '|').length, 120)
 
@@ -434,7 +436,7 @@ test('completion: a pass with spec criteria prints a criteria table for the comm
   const spec = 'CC_TIERS_SPEC_BEGIN\nCriteria:\n- Output keeps a|b and a very long wording that goes on and on until it passes the eighty character limit of a cell (request)\nCC_TIERS_SPEC_END'
   delegate(pending, routing, 'implementer', writer('wide', '', spec))
   const wide = tiers.applyEvent(pending, event('t2', 'implementer', report('wide', 'implementer', 'sonnet', 'pass', ['CC_TIERS_VERIFY: npm test']), writer('wide', '', spec), { gate: passGate() }), routing)
-  const row = wide.message.split('\n').find((line) => line.startsWith('| C1 '))
+  const row = pending.completions.wide.table.split('\n').find((line) => line.startsWith('| C1 '))
   assert.match(row, /^\| C1 Output keeps a\\\|b and a very long wording .{20,}… \| pending \| {2}\|$/, 'a pipe is escaped, the text is clipped, a missing evidence cell stays empty')
   assert.ok(row.split(' | ')[0].length <= 90)
 
@@ -445,6 +447,7 @@ test('completion: a pass with spec criteria prints a criteria table for the comm
   assert.equal(bare.meta.outcome, 'pass')
   assert.match(bare.message, /No spec criteria/)
   assert.doesNotMatch(bare.message, /cc-tiers criteria for|\| Criterion \|/)
+  assert.equal(plain.completions.tweak.table, '')
 })
 
 test('review floor: a critical task or a sensitive change cannot skip review unless review_policy is never', () => {
@@ -733,7 +736,7 @@ test('pre-existing failure: not counted once, reviewed on Opus, and the task nev
 })
 
 const REPRO_SPEC = 'CC_TIERS_SPEC_BEGIN\nRepro:\n- `npm test` fails before the fix and passes after (request)\nCC_TIERS_SPEC_END'
-const reproRow = (done) => done.message.split('\n').find((line) => line.startsWith('| C1 '))
+const reproRow = (done) => done.table.split('\n').find((line) => line.startsWith('| C1 '))
 
 test('repro: a Repro heading is not a criterion line, only its bullets are', () => {
   assert.deepEqual(tiers.specCriteria(REPRO_SPEC), ['- `npm test` fails before the fix and passes after (request)'])
@@ -745,7 +748,8 @@ test('repro: the criteria table shows how the command failed before and that it 
   const run = (lines) => {
     const state = tiers.emptyState('s')
     assert.equal(delegate(state, routing, 'implementer', prompt).deny, '')
-    return tiers.applyEvent(state, event('r1', 'implementer', report('paging', 'implementer', 'sonnet', 'pass', ['CC_TIERS_VERIFY: npm test', ...lines]), prompt, { gate: passGate() }), routing)
+    const applied = tiers.applyEvent(state, event('r1', 'implementer', report('paging', 'implementer', 'sonnet', 'pass', ['CC_TIERS_VERIFY: npm test', ...lines]), prompt, { gate: passGate() }), routing)
+    return { ...applied, table: state.completions.paging.table }
   }
   const declared = run(['CC_TIERS_REPRO: `npm test` - 2 tests failed on the old code'])
   assert.equal(declared.meta.outcome, 'pass')
@@ -780,7 +784,8 @@ test('repro: an independent review confirms the declared failure before, also wh
     assert.equal(Boolean(state.evidence.login.preexisting), gate.status === 'fail')
     tiers.releaseIdleWriters(state)
     assert.equal(delegate(state, routing, 'reviewer', reviewPrompt).deny, '')
-    return tiers.applyEvent(state, event('v2', 'reviewer', report('login', 'reviewer', 'opus', 'pass'), reviewPrompt), routing)
+    const applied = tiers.applyEvent(state, event('v2', 'reviewer', report('login', 'reviewer', 'opus', 'pass'), reviewPrompt), routing)
+    return { ...applied, table: state.completions.login.table }
   }
   const reviewed = finish(passGate(), ['CC_TIERS_VERIFY: npm test', repro])
   assert.equal(reviewed.meta.outcome, 'pass')
@@ -957,13 +962,13 @@ async function withGateRepo(fn) {
       const parked = [{ id: `row:${task}`, role: 'orchestrator', text: text(task, 'orchestrator', mode) }]
       const peeks = tiers.peekParked(state, parked)
       const [prepared] = tiers.prepareParked(ctx, parked, {}, { peeks })
-      return { peek: peeks.get(parked[0].id), gate: prepared.gate, message: tiers.processReport(ctx, state, prepared) }
+      return { peek: peeks.get(parked[0].id), gate: prepared.gate, message: delivered(state, tiers.processReport(ctx, state, prepared)) }
     }
     // Foreground: the hook peeks the state, runs the gate, then counts the report.
     const foreground = (task, mode) => {
       const ev = event(`fg:${task}`, 'implementer', text(task, 'implementer', mode), writer(task))
       const prepared = tiers.prepareReport(ctx, ev, {}, { peek: tiers.peekFor(state, ev) })
-      return { gate: prepared.gate, message: tiers.processReport(ctx, state, prepared) }
+      return { gate: prepared.gate, message: delivered(state, tiers.processReport(ctx, state, prepared)) }
     }
     await fn({ project, state, ctx, command, runs, stop, foreground })
   } finally {
@@ -1062,7 +1067,7 @@ function completionSession(overrides = {}) {
   const state = tiers.emptyState('s')
   const send = (id, role, tier, status, prompt, extra = {}) => {
     const lines = status === 'pass' ? ['CC_TIERS_VERIFY: npm test'] : []
-    return tiers.processReport(ctx, state, event(id, role, report('tweak', role, tier, status, lines), prompt, extra))
+    return delivered(state, tiers.processReport(ctx, state, event(id, role, report('tweak', role, tier, status, lines), prompt, extra)))
   }
   return { ctx, state, send }
 }

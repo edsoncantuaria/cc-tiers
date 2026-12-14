@@ -22,7 +22,9 @@ async function main(payload) {
     loadHistory,
     openContext,
     pathMode,
+    queueBrief,
     queueEvent,
+    queueNote,
     countParked,
     dropAwaiting,
     peekAwaiting,
@@ -35,6 +37,7 @@ async function main(payload) {
     releaseIdleWriters,
     reviewVerdictAsks,
     studyTitle,
+    takeBriefs,
     takePending,
     withSession,
   } = await import('./cc_tiers.mjs')
@@ -58,7 +61,7 @@ async function main(payload) {
   let { asks, awaiting, given, held, peeks, pending, reminder } = withSession(ctx, payload, (state) => {
     releaseIdleWriters(state)
     const held = holdParked(state, peekAwaiting(state))
-    return { ...reviewVerdictAsks(state), awaiting: held.gate, held, peeks: peekParked(state, held.gate), pending: takePending(state), reminder: finalGateReminder(state) }
+    return { ...reviewVerdictAsks(state), awaiting: held.gate, held, peeks: peekParked(state, held.gate), pending: takePending(state, false), reminder: finalGateReminder(state) }
   })
   // A check that failed after another task wrote in the tree, or while one still writes, is not this attempt's alone.
   const prepared = prepareParked(ctx, awaiting, payload, { peeks }).map((event) => excuseSharedTree(event, [...(held.changed.get(event.id) || []), ...(peeks.get(event.id)?.writing || [])]))
@@ -69,16 +72,24 @@ async function main(payload) {
         dropAwaiting(state, prepared.map((event) => event.id))
         // Com relatórios parados no Stop, o lembrete só vale depois de contá-los.
         reminder = finalGateReminder(state)
-        return [takePending(state), ...messages]
+        return [takePending(state, false), ...messages]
       })
     : []
-  const message = [pending, ...gated, ...held.notes, ...asks, ...given, reminder].filter(Boolean).join('\n\n')
-  if (!message) return
+  // O que só informa não bloqueia: o modelo o recebe na próxima mensagem e o usuário, o resumo.
+  const summary = withSession(ctx, payload, (state) => {
+    for (const text of [...held.notes, ...given]) {
+      queueNote(state, text)
+      queueBrief(state, text)
+    }
+    return takeBriefs(state)
+  })
+  const acts = [pending, ...gated].filter(Boolean)
+  const message = [...acts, ...asks, reminder].filter(Boolean).join('\n\n')
+  if (!message && !summary) return
   // A review waiting for its verdict blocks even while a stop hook already continues Claude: the ask count, not stop_hook_active, bounds it.
-  // An ask that ran out, with nothing else to say, only tells the user.
   // O lembrete do final-gate também bloqueia: quem o limita é a regra de uma vez por conjunto de tarefas adiadas.
-  const quiet = payload.stop_hook_active === true || ![pending, ...gated].some(Boolean)
-  const output = !asks.length && !reminder && quiet ? { systemMessage: message } : { decision: 'block', reason: message }
+  const blocking = asks.length > 0 || Boolean(reminder) || (acts.length > 0 && payload.stop_hook_active !== true)
+  const output = blocking ? { decision: 'block', reason: message, ...(summary && { systemMessage: summary }) } : { systemMessage: [message, summary].filter(Boolean).join('\n\n') }
   process.stdout.write(`${JSON.stringify(output)}\n`)
 }
 

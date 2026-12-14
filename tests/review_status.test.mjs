@@ -894,7 +894,8 @@ test('an isolated writer parked as a hand-back row is gated in its worktree at S
     assert.equal(sessionState(dir).awaiting.length, 1)
 
     const end = endTurn(env, transcript, project)
-    assert.match(JSON.parse(end.stdout).reason, /cc-tiers gate: users-pagination verified: node check\.mjs/)
+    assert.match(JSON.parse(end.stdout).systemMessage, /^cc-tiers: users-pagination verified · /)
+    assert.match(sessionState(dir).notes.join('\n'), /cc-tiers gate: users-pagination verified: node check\.mjs/)
     assert.deepEqual(sessionState(dir).awaiting, [])
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -1002,8 +1003,9 @@ test('a writer pass in a hand-back row waits for the Stop gate like a stop does'
 
     const end = endTurn(env, transcript, project)
     assert.equal(readFileSync(out, 'utf8'), 'ran')
-    assert.match(JSON.parse(end.stdout).reason, /cc-tiers gate: users-pagination verified: node probe\.mjs/)
+    assert.match(JSON.parse(end.stdout).systemMessage, /^cc-tiers: users-pagination verified · /)
     const state = sessionState(dir)
+    assert.match(state.notes.join('\n'), /cc-tiers gate: users-pagination verified: node probe\.mjs/)
     assert.deepEqual(state.awaiting, [])
     assert.equal(state.log['users-pagination'].attempts, 1)
     assert.equal(state.background['agent-w'], undefined)
@@ -1540,8 +1542,8 @@ test('a review pass counted while the fix attempt is still parked waits for that
   assert.match(first, /already covered this attempt/)
   assert.doesNotMatch(first, /Send the result to cc-tiers:reviewer/)
   assert.deepEqual(state.tasks['users-pagination'].reviewPassed, ['row:a2'])
-  const fix = stop(state.awaiting[1])
-  assert.match(fix, /cc-tiers completion: users-pagination unverified on opus/, 'the fix has no check that ran: the rejected attempt\'s gate is not reused')
+  assert.equal(stop(state.awaiting[1]), '', 'the finished task asks nothing')
+  assert.match(tiers.takePending(state), /cc-tiers completion: users-pagination unverified on opus/, 'the fix has no check that ran: the rejected attempt\'s gate is not reused')
   assert.equal(state.tasks['users-pagination'], undefined)
   assert.equal(state.evidence['users-pagination'], undefined)
   assert.equal(state.log['users-pagination'].status, 'done')
@@ -1922,7 +1924,7 @@ function deferSession(user = {}) {
     const review = role === 'reviewer' || role === 'checker'
     const text = [`CC_TIERS_TASK: ${task}`, `CC_TIERS_TIER: ${tier}`, `CC_TIERS_ROLE: ${role}`, ...(review ? [] : [...extra, 'CC_TIERS_VERIFY: npm test']), `CC_TIERS_STATUS: ${status}`, `CC_TIERS_REASON: ${status === 'fail' ? 'the last page repeats the first' : 'done'}`].join('\n')
     const event = { kind: 'report', id, tool_use_id: id, session_id: 's', role, prompt: promptFor(task, role, tier, body), text, error: '', ...(review ? {} : { gate }), ...(launchedAt ? { launchedAt } : {}), ...(workspace ? { workspace } : {}) }
-    if (emit) return tiers.processReport({ routing, ccCost: false, projectDir: '', dataDir: '' }, state, event)
+    if (emit) return [tiers.processReport({ routing, ccCost: false, projectDir: '', dataDir: '' }, state, event), tiers.takePending(state)].filter(Boolean).join('\n')
     const done = tiers.applyEvent(state, event, routing)
     tiers.logReport(state, done.meta)
     return done

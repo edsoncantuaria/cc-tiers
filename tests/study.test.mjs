@@ -40,11 +40,12 @@ async function inTemp(run) {
   }
 }
 
-// The reports go through processReport, as the hooks do: it logs, charges spend and writes history and memory.
+// The reports go through processReport, as the hooks do: it logs, charges spend and writes history and memory; the text is what asks for action and the notes.
+const delivered = (state, act) => [act, tiers.takePending(state)].filter(Boolean).join('\n')
 const report = (dir, routing, state, id, role, text, prompt, extra) => {
   const ctx = { routing, ccCost: false, projectDir: dir }
   const event = tiers.prepareReport(ctx, agentEvent(id, role, text, prompt, extra))
-  return tiers.processReport(ctx, state, event)
+  return delivered(state, tiers.processReport(ctx, state, event))
 }
 
 const trailer = (task, status, reason = 'ok') => `CC_TIERS_TASK: ${task}\nCC_TIERS_TIER: opus\nCC_TIERS_ROLE: reviewer\nCC_TIERS_STATUS: ${status}\nCC_TIERS_REASON: ${reason}`
@@ -354,7 +355,7 @@ test('final-gate: the spec of its prompt is its contract and its CC_TIERS_VERIFY
     const message = report(dir, routing, state, 'g1', 'reviewer', trailer('final-gate', 'pass'), finalPrompt())
     assert.match(message, /Checks run 1, passed 1, failed 0/)
     assert.match(message, /Criteria with evidence: 1\/2/)
-    assert.match(message, /\| C2 `node ok\.mjs` passes \| pass \| node ok\.mjs \|/)
+    assert.match(state.completions['final-gate'].table, /\| C2 `node ok\.mjs` passes \| pass \| node ok\.mjs \|/)
     assert.doesNotMatch(message, /No spec criteria/)
     assert.equal(state.contracts['final-gate'], undefined)
   }))
@@ -451,7 +452,7 @@ test('final-gate: a reviewer launched before the rejection but resumed after it 
     const { rejectedAt } = state.tasks['final-gate']
     writeFileSync(path.join(dir, 'ok.mjs'), 'process.exit(0)\n')
     const ctx = { routing, ccCost: false, projectDir: dir }
-    const stop = (entry) => tiers.processReport(ctx, state, tiers.prepareReport(ctx, tiers.agentReport('agent-g', entry, trailer('final-gate', 'pass'))))
+    const stop = (entry) => delivered(state, tiers.processReport(ctx, state, tiers.prepareReport(ctx, tiers.agentReport('agent-g', entry, trailer('final-gate', 'pass')))))
     const launched = { role: 'reviewer', prompt: finalPrompt(), at: rejectedAt - 1000, stops: 1, stoppedAt: rejectedAt - 500 }
     assert.match(stop(launched), /another review of this writer attempt already rejected it/, 'never resumed: it saw the rejected diff')
     assert.equal(state.tasks['final-gate'].rejected, true)

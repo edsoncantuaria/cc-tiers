@@ -210,7 +210,8 @@ test('a session from start to Stop: delegation, a writer pass, a review rejectio
     assert.match(finished, /Criteria with evidence: 1\/1/)
 
     const ends = s.stop()
-    assert.equal(said(ends), '', 'nothing is left to say')
+    assert.equal(said(ends), 'cc-tiers: users-pagination verified · sonnet · criteria 1/1', 'the Stop only summarises the task that finished, without blocking')
+    assert.equal(JSON.parse(ends.stdout).decision, undefined)
     assert.equal(ran(), 2, 'Stop gates nothing again')
     const state = s.state()
     assert.deepEqual(state.tasks, {})
@@ -248,7 +249,8 @@ test('a resumed session no longer waits for the background review of the process
     assert.equal(s.state().background['agent-v'].stops, 1, 'the dead reviewer is stopped, with no report counted')
     const end = said(s.stop())
     assert.doesNotMatch(end, /waits: a review/)
-    assert.match(end, /cc-tiers gate: users-pagination verified: node probe\.mjs/)
+    assert.match(end, /^cc-tiers: users-pagination verified · /)
+    assert.match(s.state().notes.join('\n'), /cc-tiers gate: users-pagination verified: node probe\.mjs/)
     assert.equal(ran(), 1)
     assert.deepEqual(s.state().awaiting, [])
     assert.equal(s.state().log[TASK].attempts, 1)
@@ -383,7 +385,8 @@ test('a Stop killed in the middle of its gate leaves the parked pass for the nex
     // The killed hook left its gate lock behind; its holder is gone, so the next Stop takes it over at once.
     assert.ok(readdirSync(path.join(dir, 'data')).some((name) => /^gate-.*\.lock$/.test(name)), 'the killed gate left its lock')
     const end = said(s.stop())
-    assert.match(end, /cc-tiers gate: users-pagination verified: node hang\.mjs/)
+    assert.match(end, /^cc-tiers: users-pagination verified · /)
+    assert.match(s.state().notes.join('\n'), /cc-tiers gate: users-pagination verified: node hang\.mjs/)
     assert.deepEqual(s.state().awaiting, [])
     assert.equal(s.state().log[TASK].attempts, 1)
   } finally {

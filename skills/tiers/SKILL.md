@@ -188,6 +188,6 @@ Tell the user the slug, the tier that finished it, whether it escalated, who rev
 
 When a QA trigger ran for the task, add the line `QA trigger 1|2: <result>` with what it found: the red command and the defect `file:line`, the hypothesis it left, the point it refuted and what was exercised, or the `unconfirmed:` note it did not investigate.
 
-When the hook prints `cc-tiers completion: <task> <verified|partial|failed|unverified> on <tier>, <risk> risk; confidence <high|moderate|low> (<reasons>)`, quote that line with its criteria and checks lines, and never claim more than it says.
+When the hook delivered `cc-tiers completion: <task> <verified|partial|failed|unverified> on <tier>, <risk> risk; confidence <high|moderate|low> (<reasons>)`, quote that line with its criteria and checks counts, and never claim more than it says. At the end of a turn the hook also tells the user, in a `cc-tiers: <task> <result> · <tier> · criteria <n>/<m>` line per task, the result of every task that finished in it: do not repeat that line task by task.
 
-After that line, a passed task with criteria gets a table headed `cc-tiers criteria for <task> (paste into the commit or PR):`. Paste it into the commit body or the PR description when you commit or open a PR.
+The hook text carries no criteria table. When you write a commit or a PR, take the table headed `cc-tiers criteria for <task> (paste into the commit or PR):` from `/cc-tiers:report` and paste it into the commit body or the PR description.

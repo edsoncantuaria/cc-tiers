@@ -1180,6 +1180,8 @@ export function emptyState(sessionId) {
     finished: {},
     researched: {},
     pending: [],
+    notes: [],
+    briefs: [],
     awaiting: [],
     cursor: freshCursor(),
     contracts: {},
@@ -1209,7 +1211,7 @@ export function loadState(file, sessionId, onEmpty = () => {}) {
     const data = JSON.parse(readFileSync(file, 'utf8'))
     if (!data || typeof data !== 'object' || !data.tasks || typeof data.tasks !== 'object') return empty('no tasks')
     const base = emptyState(sessionId)
-    for (const key of ['seen', 'spent', 'asked', 'pending', 'awaiting', 'events', 'audit']) if (!Array.isArray(data[key])) data[key] = base[key]
+    for (const key of ['seen', 'spent', 'asked', 'pending', 'notes', 'briefs', 'awaiting', 'events', 'audit']) if (!Array.isArray(data[key])) data[key] = base[key]
     for (const key of ['spend', 'cost', 'log', 'background', 'finished', 'researched', 'contracts', 'evidence', 'completions', 'snapshots', 'verifyCache', 'active', 'charged']) {
       if (!data[key] || typeof data[key] !== 'object' || Array.isArray(data[key])) data[key] = base[key]
     }
@@ -1852,6 +1854,8 @@ export function applyEvent(state, event, routing) {
     } else if (deferrable(state, task, routing, { role, tier, risky, floor })) {
       // Adiar não é aprovar: contrato e evidência ficam até uma revisão cobrir a tarefa, e o horário separa o final-gate que a viu do que não viu.
       meta.outcome = 'deferred'
+      meta.informative = true
+      meta.briefs = [`cc-tiers: ${task} passed its gate · review deferred to final-gate`]
       delete tasks[task]
       const deferred = state.deferred && typeof state.deferred === 'object' ? state.deferred : (state.deferred = {})
       deferred[task] = { tier, at: Number(event.parkedAt) || Date.now() }
@@ -1887,9 +1891,12 @@ export function applyEvent(state, event, routing) {
     const seenUntil = REVIEW_ROLES.has(role) ? launchTime(event) : Number(event.parkedAt) || Date.now()
     const finished = finishTask(state, task, routing, { reviewed: REVIEW_ROLES.has(role) || reviewed, tier, seenUntil })
     meta.completion = finished.result
+    meta.informative = true
+    meta.briefs = [finished.brief]
     message = `${message}\n${finished.line}`
     if (task === FINAL_GATE && REVIEW_ROLES.has(role)) {
       meta.settled = settleDeferred(state, routing, event)
+      meta.briefs.push(...meta.settled.map((item) => item.brief))
       if (meta.settled.length) message += `\nfinal-gate covered ${meta.settled.map((item) => item.task).join(', ')}, whose review was deferred to it:\n${meta.settled.map((item) => item.line).join('\n')}`
     }
   }
@@ -1905,7 +1912,7 @@ function settleDeferred(state, routing, event) {
     delete state.deferred[task]
     logEntry(state, task).reviewLaunched = launchTime(event)
     const finished = finishTask(state, task, routing, { reviewed: true, tier: item.tier, seenUntil: launchTime(event) })
-    settled.push({ task, tier: item.tier, completion: finished.result, line: finished.line })
+    settled.push({ task, tier: item.tier, completion: finished.result, line: finished.line, brief: finished.brief })
   }
   return settled
 }
@@ -1918,6 +1925,7 @@ function applyStudyReview(state, meta, task, headers, event, status) {
   }
   if (status === 'pass') {
     meta.outcome = 'study-pass'
+    meta.informative = true
     return { state, meta, message: `cc-tiers study: ${task} claims checked by Opus review.` }
   }
   const finding = event.judged?.blocking.length ? findingsNote(event.judged).split('\n')[0] : ''
@@ -2092,7 +2100,10 @@ function finishTask(state, task, routing, { reviewed, tier, seenUntil }) {
   const line =
     `cc-tiers completion: ${task} ${result.status} on ${tier}${after}, ${risk} risk; confidence ${result.confidence.level} (${result.confidence.reasons.join('; ')}). ` +
     `Checks run ${checks.run}${reused}, passed ${checks.passed}, failed ${checks.failed}, not run ${checks.notRun}.${criteriaPart}${remaining}`
-  const finished = { at: Date.now(), seenUntil, result: { status: result.status, confidence: result.confidence.level, risk }, line: criteria.length ? `${line}\n${criteriaTable(task, criteria)}` : line }
+  // A linha do resumo do Stop: o motivo só entra quando a conclusão não é verified.
+  const reason = result.status === 'verified' ? '' : clip(result.remaining[0] || result.confidence.reasons.at(-1), 80)
+  const brief = [`cc-tiers: ${task} ${result.status}`, tier, result.criteria.total ? `criteria ${result.criteria.evidenced}/${result.criteria.total}` : '', reason].filter(Boolean).join(' · ')
+  const finished = { at: Date.now(), seenUntil, result: { status: result.status, confidence: result.confidence.level, risk }, line, brief, table: criteria.length ? criteriaTable(task, criteria) : '' }
   const completions = state.completions && typeof state.completions === 'object' ? state.completions : (state.completions = {})
   completions[task] = finished
   const names = Object.keys(completions)
@@ -2100,7 +2111,7 @@ function finishTask(state, task, routing, { reviewed, tier, seenUntil }) {
   return finished
 }
 
-/** The evaluated criteria as a markdown table the orchestrator can paste into a commit or PR body. */
+/** A tabela de critérios em markdown, para o corpo de um commit ou PR; o /cc-tiers:report a mostra. */
 function criteriaTable(task, criteria) {
   const cell = (text, max) => clip(text, max).replace(/\|/g, '\\|')
   const rows = criteria.map((item) => `| ${cell(`${item.id} ${item.text}`, 80)} | ${item.state} | ${cell(item.evidence, 120)} |`)
@@ -2123,6 +2134,7 @@ function applyResearch(state, meta, task, headers, event) {
   const covers = String(headers.COVERS || '').split(',').map(slug).filter(Boolean)
   const slugs = [...new Set([task, ...covers])]
   markResearched(state, slugs)
+  meta.informative = true
   meta.references = parseReferences(stripBriefs(event.text || ''))
   // Each covered slug shares the paid research, so insights counts it as paid too.
   for (const name of slugs) queueEvent(state, { type: 'research.done', task: name })
@@ -2145,6 +2157,7 @@ function applyFailureResearch(state, meta, task, status, event) {
   const match = FAILURE_MATCHES.includes(reported) ? reported : 'unknown'
   queueEvent(state, { type: 'research.failure', task, outcome: match })
   if (status === 'pass') markResearched(state, [task])
+  meta.informative = true
   const result = status === 'pass' ? `reported match ${match}` : 'did not pass'
   return { state, meta, message: `cc-tiers: failure research for ${task} ${result}. It counts no attempt and never delays the retry.` }
 }
@@ -4485,10 +4498,34 @@ export function queueMessage(state, message) {
   state.pending = [...(state.pending || []), message].slice(-MAX_PENDING)
 }
 
-export function takePending(state) {
-  const pending = state.pending || []
+/** O texto que só informa vai ao modelo na próxima mensagem do usuário, sem bloquear o Stop; o que passa do limite é contado para o resumo avisar. */
+export function queueNote(state, text) {
+  const notes = [...(state.notes || []), text]
+  state.notesDropped = (Number(state.notesDropped) || 0) + Math.max(0, notes.length - MAX_PENDING)
+  state.notes = notes.slice(-MAX_PENDING)
+}
+
+/** Uma linha do resumo que o Stop mostra ao usuário. */
+export function queueBrief(state, line) {
+  state.briefs = [...(state.briefs || []), line].slice(-MAX_PENDING)
+}
+
+/** Sem withNotes, leva só o que pede ação: o Stop deixa as notas para a próxima mensagem. */
+export function takePending(state, withNotes = true) {
+  const pending = [...(state.pending || []), ...(withNotes ? state.notes || [] : [])]
   state.pending = []
+  if (withNotes) state.notes = []
   return pending.join('\n\n')
+}
+
+/** O resumo ao usuário, uma linha por tarefa; avisa quando a fila de notas perdeu texto. */
+export function takeBriefs(state) {
+  const lines = state.briefs || []
+  state.briefs = []
+  const dropped = Number(state.notesDropped) || 0
+  state.notesDropped = 0
+  if (dropped) lines.push(`cc-tiers: ${plural(dropped, 'older note')} did not fit the queue for the next message; the completion of each task is in /cc-tiers:report.`)
+  return lines.join('\n')
 }
 
 /** Por chave, o maior valor entre duas leituras: uma leitura menor (transcript ausente) não baixa a base. */
@@ -4526,6 +4563,7 @@ export function chargeAgentSpend(ctx, state, entry, text, usage) {
  * Count one finished report: the attempt counter, subagent spend, and Haiku history.
  * usage is { key, tier, tokens } or { key, totals } for a subagent run; key dedupes it.
  * Returns the message for the orchestrator, or '' for a duplicate.
+ * O que só informa (tarefa concluída, pesquisa gravada) não volta: vai para as notas e, em uma linha, para o resumo do Stop.
  */
 export function processReport(ctx, state, event, usage = null) {
   const applied = applyEvent(state, event, ctx.routing)
@@ -4542,22 +4580,29 @@ export function processReport(ctx, state, event, usage = null) {
   if (!applied.meta.planner && ctx.routing.memory && ctx.projectDir) rememberOutcome(ctx, state, applied.meta, task)
   message += learnFailure(ctx, task, applied.meta)
   if (applied.meta.planner) return ''
-  if (ctx.ccCost && task && own(state.spend, task)) {
-    const line = formatTaskSpend(task, own(state.spend, task))
-    if (line) message = message ? `${message}\n${line}` : line
-  }
-  if (ctx.routing.showCost && task && own(state.cost, task)) {
-    const line = formatTaskCost(task, own(state.cost, task))
-    if (line) message = message ? `${message}\n${line}` : line
+  const informative = applied.meta.informative === true
+  let act = informative ? '' : message
+  let info = informative ? message : ''
+  // O gasto e o custo saem uma vez por tarefa, junto da conclusão.
+  if (applied.meta.completion) {
+    for (const name of [task, ...(applied.meta.settled || []).map((item) => item.task)]) {
+      const lines = [ctx.ccCost && own(state.spend, name) && formatTaskSpend(name, own(state.spend, name)), ctx.routing.showCost && own(state.cost, name) && formatTaskCost(name, own(state.cost, name))]
+      info = [info, ...lines].filter(Boolean).join('\n')
+    }
   }
   if (task && task !== OVERHEAD && own(state.log, task)) {
     const spent = taskBudgetStatus(state, task, ctx.routing, Date.now())
     if (spent.state === 'near' || spent.state === 'over') {
-      message = message ? `${message}\ncc-tiers: ${budgetMessage(task, spent)}` : `cc-tiers: ${budgetMessage(task, spent)}`
+      const line = `cc-tiers: ${budgetMessage(task, spent)}`
+      // Estourar o orçamento pede uma decisão; chegar perto só avisa.
+      if (spent.state === 'over') act = act ? `${act}\n${line}` : line
+      else info = info ? `${info}\n${line}` : line
       queueEvent(state, { type: 'budget.warning', task, status: spent.state, costUsd: spent.estimated.usd, calls: spent.measured.calls })
     }
   }
-  return message
+  if (info) queueNote(state, info)
+  for (const line of informative ? applied.meta.briefs || [applied.message] : []) queueBrief(state, line)
+  return act
 }
 
 /** O que o projeto aprende com uma falha contada: Haiku que falhou e Sonnet que escalou; devolve as linhas para a mensagem. */
