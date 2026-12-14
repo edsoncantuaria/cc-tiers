@@ -87,8 +87,8 @@ test('the Path line is compared by real path: a link to the project and a link i
 
 test('names that differ only by case are not mixed up', (t) => {
   const { home, maps, projects, map } = workspace(t)
-  const upper = path.join(projects, 'Qualicheck')
-  const lower = path.join(projects, 'qualicheck')
+  const upper = path.join(projects, 'Billing')
+  const lower = path.join(projects, 'billing')
   mkdirSync(upper)
   // Num sistema de arquivos que ignora a caixa os dois nomes são a mesma pasta, e o teste não tem o que provar.
   try {
@@ -96,8 +96,8 @@ test('names that differ only by case are not mixed up', (t) => {
   } catch {
     return
   }
-  const upperMap = map('Qualicheck.md', header(`\`${upper}\``))
-  const lowerMap = map('qualicheck.md', header(`\`${lower}\``))
+  const upperMap = map('Billing.md', header(`\`${upper}\``))
+  const lowerMap = map('billing.md', header(`\`${lower}\``))
   if (readdirSync(maps).length < 2) return
   assert.equal(resolveMap(upper, { home }), upperMap)
   assert.equal(resolveMap(lower, { home }), lowerMap)
@@ -107,7 +107,7 @@ test('names that differ only by case are not mixed up', (t) => {
   assert.equal(resolveMap(upper, { home }), upperMap)
   assert.equal(resolveMap(lower, { home }), lowerMap)
   rmSync(upperMap)
-  assert.equal(resolveMap(upper, { home }), '', 'qualicheck.md is not the map of Qualicheck')
+  assert.equal(resolveMap(upper, { home }), '', 'billing.md is not the map of Billing')
   assert.equal(resolveMap(lower, { home }), lowerMap)
 })
 
