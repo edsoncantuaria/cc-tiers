@@ -208,7 +208,7 @@ test('agents pin family aliases, including the Sonnet checker', () => {
   assert.match(frontmatter(path.join(ROOT, 'agents', 'planner.md')).tools, /^Read, Grep, Glob, Bash$/)
   const researcher = frontmatter(path.join(ROOT, 'agents', 'researcher.md'))
   assert.match(researcher.tools, /^Read, Grep, Glob, Bash, WebSearch, WebFetch$/)
-  assert.equal(researcher.maxTurns, '25')
+  assert.equal(researcher.maxTurns, undefined)
   for (const file of ['agents/orchestrator.md', 'agents/dispatcher.md', 'skills/tiers/SKILL.md']) {
     const text = readFileSync(path.join(ROOT, file), 'utf8')
     for (const needle of ['cc-tiers:researcher', 'CC_TIERS_RESEARCH_BEGIN', 'CC_TIERS_RESEARCH: none - ', 'into the `cc-tiers:reviewer` or `cc-tiers:checker` prompt', 'reuses the research']) {

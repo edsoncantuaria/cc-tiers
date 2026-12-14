@@ -448,7 +448,7 @@ test('the registry of agents waiting for a verdict stays bounded', () => {
   assert.equal(names[0], 'agent-30')
 })
 
-test('the prompts state the no-status and large-diff rules, and the review agents have more turns', () => {
+test('the prompts state the no-status and large-diff rules, and the review agents have no turn limit', () => {
   for (const file of ['agents/orchestrator.md', 'agents/dispatcher.md', 'skills/tiers/SKILL.md']) {
     const text = readFileSync(path.join(ROOT, file), 'utf8')
     assert.match(text, /no `CC_TIERS_STATUS` line is never a pass/, file)
@@ -458,8 +458,8 @@ test('the prompts state the no-status and large-diff rules, and the review agent
     assert.match(text, /more than 15 files/, file)
     assert.match(text, /one `cc-tiers:reviewer` per group of related files, plus one integration review over the whole diff, each with the spec block/, file)
   }
-  assert.match(readFileSync(path.join(ROOT, 'agents/reviewer.md'), 'utf8'), /^maxTurns: 40$/m)
-  assert.match(readFileSync(path.join(ROOT, 'agents/checker.md'), 'utf8'), /^maxTurns: 25$/m)
+  assert.doesNotMatch(readFileSync(path.join(ROOT, 'agents/reviewer.md'), 'utf8'), /^maxTurns:/m)
+  assert.doesNotMatch(readFileSync(path.join(ROOT, 'agents/checker.md'), 'utf8'), /^maxTurns:/m)
 })
 
 const workspace = await import(pathToFileURL(path.join(ROOT, 'hooks', 'workspace.mjs')).href)

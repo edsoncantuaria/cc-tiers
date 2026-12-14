@@ -224,7 +224,7 @@ test('researcher has a failure mode with a search order and a match trailer', ()
   const order = ['official docs of the installed version', 'Issues and PRs of the official repo', 'Technical discussions and bug reports', 'Stack Overflow'].map((needle) => text.indexOf(needle))
   assert.ok(order.every((at, i) => at > text.indexOf('## Failure mode') && (i === 0 || at > order[i - 1])), 'researcher searches in the documented order')
   assert.ok(text.includes('right before `CC_TIERS_STATUS`'), 'the match line comes before the status line')
-  assert.match(text, /^maxTurns: 25$/m)
+  assert.doesNotMatch(text, /^maxTurns:/m)
 })
 
 test('study command runs the flow with sourced claims, one review and no orchestrator trailer', () => {

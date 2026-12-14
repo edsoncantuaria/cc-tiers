@@ -4,7 +4,6 @@ description: "Implements one task on Opus: a hard task that starts on Opus, or o
 model: opus
 effort: high
 color: red
-maxTurns: 50
 disallowedTools: Agent
 ---
 

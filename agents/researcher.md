@@ -4,7 +4,6 @@ description: "Researches one task on Sonnet before it is written: the installed 
 model: sonnet
 effort: medium
 color: green
-maxTurns: 25
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 ---
 

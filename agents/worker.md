@@ -4,7 +4,6 @@ description: "Does one trivial task on Haiku: a rename, typo, format, lookup, si
 model: haiku
 effort: low
 color: green
-maxTurns: 15
 disallowedTools: Agent
 ---
 

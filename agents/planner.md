@@ -4,7 +4,6 @@ description: "Writes the task plan on Opus for cc-tiers:dispatcher (light mode):
 model: opus
 effort: high
 color: pink
-maxTurns: 25
 tools: Read, Grep, Glob, Bash
 ---
 

@@ -4,7 +4,6 @@ description: "Implements one normal task on Sonnet: a feature, bug fix, test, or
 model: sonnet
 effort: high
 color: blue
-maxTurns: 40
 disallowedTools: Agent
 ---
 
