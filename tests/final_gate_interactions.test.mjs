@@ -75,4 +75,9 @@ test('an ambiguous word in a path named in the text is medium risk alone, throug
   assert.equal(tiers.taskRisk('Rename a helper in src/schema.sql', routing, {}).level, 'high')
   assert.equal(tiers.taskRisk('Change the database schema in src/schema.js', routing, {}).level, 'critical', 'the word outside the path is the second signal')
   assert.equal(tiers.taskRisk('Rename a helper in src/auth/schema.js', routing, {}).level, 'critical')
+  // A palavra de risco em outro trecho do mesmo caminho é o segundo sinal.
+  for (const file of ['app/autenticacao/session.php', 'src/pagamentos/token.js', 'src/concurrency/session.ts', 'src/migrations/schemaVersion.js']) {
+    assert.equal(tiers.taskRisk(`Ajusta a expiracao em ${file}`, routing, {}).level, 'critical', file)
+  }
+  assert.ok(tiers.keywordRisk('CC_TIERS_FILES: schema\nChange the database schema', routing), 'a bare name does not erase the word from the text')
 })

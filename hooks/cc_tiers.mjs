@@ -31,7 +31,7 @@ import { checkParallel, declaredFiles, overlaps, pruneActive, registerActive, re
 import { availableChecks, parseProfile, profileSettings, readScripts, reviewRequired, selectChecks } from './policy.mjs'
 import { readHookErrors, recordHookError, taskOf } from './integrity.mjs'
 import { clip } from './redact.mjs'
-import { AMBIGUOUS_PATH_FACTOR, KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, pathSensitivity, riskRank, testsAvailableIn } from './risk.mjs'
+import { AMBIGUOUS_PATH_FACTOR, KEYWORD_FACTOR, TEXT_KEYWORD_FACTOR, assessRisk, isSensitivePath, pathSensitivity, riskRank, testsAvailableIn, withoutAmbiguousWords } from './risk.mjs'
 import { parseTelemetry, recordEvent, telemetryPath } from './telemetry.mjs'
 import { PROJECT_FILE, attemptChanges, git, outOfScope, sensitiveFiles, treeFingerprint, validateState, workspaceSnapshot } from './workspace.mjs'
 import { findingsNote, fold, gateFailure, gateMessage, isBlocking, judgeFindings, parseFindings, parseVerify, reviewMessage, runGate } from './verify.mjs'
@@ -558,9 +558,9 @@ function namesOnlyOrdinaryFiles(text, projectDir) {
  */
 export function keywordRisk(text, routing, projectDir = '') {
   if (RISK_NONE_RE.test(parseHeaders(text).RISK || '')) return false
-  // A palavra ambígua do próprio caminho (`src/schema.sql`) não é o segundo sinal que o confirma.
-  const ambiguous = [...declaredFiles(parseHeaders(text), stripHeaders(text), projectDir).files, ...extractFiles(stripHeaders(text), 40, projectDir)].filter((file) => pathSensitivity(file) === 'ambiguous')
-  const spoken = ambiguous.reduce((rest, file) => rest.replaceAll(file, ' '), text)
+  // A palavra ambígua do próprio caminho (`src/schema.sql`) não é o segundo sinal que o confirma; o resto do caminho e o texto seguem lidos.
+  const ambiguous = [...declaredFiles(parseHeaders(text), stripHeaders(text), projectDir).files, ...extractFiles(stripHeaders(text), 40, projectDir)].filter((file) => pathSensitivity(file) === 'ambiguous' && /[/.]/.test(file))
+  const spoken = ambiguous.reduce((rest, file) => rest.replaceAll(file, withoutAmbiguousWords(file)), text)
   if (!matchesReview(spoken, routing, { skipFences: true })) return false
   return namesOnlyOrdinaryFiles(text, projectDir) ? 'text' : true
 }
@@ -4444,6 +4444,11 @@ export function stopOrphanedAgents(state) {
 /** The agent's counted report is remembered, so its next stop after SendMessage is a new attempt; `reported` pairs the same report arriving by its other path, `counted` outlives that claim to tell a repeat with no resume between. `reportedAt` is when the agent stopped (a hand-back row's time, a SubagentStop's start), not when its report is counted after a gate. */
 function rememberFinished(state, event, via) {
   registerAgent(state, event.agent_id, { role: event.role, prompt: event.prompt || '', at: launchTime(event), stops: (Number(event.stops) || 0) + 1, stoppedAt: Number(event.reportedAt) || Date.now(), reported: reportToken(via, event.text), counted: reportToken('counted', event.text) }, 'finished')
+}
+
+/** O agente de primeiro plano com relatório contado fica conhecido: retomado por SendMessage, a próxima parada dele é uma nova tentativa. */
+export function rememberForeground(state, event) {
+  if (event.agent_id && !agentEntry(state, event.agent_id)) rememberFinished(state, event, 'stop')
 }
 
 /**

@@ -615,6 +615,33 @@ function resumeAgent(transcript, agentId) {
   appendRows(transcript, JSON.stringify({ type: 'user', uuid: `resume-${(resumes += 1)}`, timestamp: new Date().toISOString(), message: { role: 'user', content: [] }, toolUseResult: { success: true, resumedAgentId: agentId } }))
 }
 
+test('a foreground writer resumed for a short fix has its new report counted', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
+  try {
+    const env = { ...hookEnv(dir), CLAUDE_PLUGIN_OPTION_VERIFY: 'off', CLAUDE_PLUGIN_OPTION_REVIEW_POLICY: 'always' }
+    const transcript = path.join(dir, 'main.jsonl')
+    writeFileSync(transcript, '')
+    const foreground = (agentId, role, prompt, text) =>
+      run('after_agent.mjs', { session_id: 'sess-1', hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: `fg-${agentId}`, tool_input: { subagent_type: `cc-tiers:${role}`, prompt }, tool_response: { status: 'completed', agentId, content: [{ type: 'text', text }] } }, env)
+    assert.equal(foreground('agent-w', 'implementer', WRITER_PROMPT, trailer('implementer', 'pass')).status, 0)
+    assert.equal(foreground('agent-v', 'reviewer', REVIEW_PROMPT, `${finding()}\n${trailer('reviewer', 'fail')}`).status, 0)
+    const rejected = sessionState(dir)
+    assert.equal(rejected.tasks['users-pagination'].failures.length, 1)
+    assert.equal(rejected.log['users-pagination'].attempts, 1)
+    // A parada do mesmo relatório, sem retomada, não é outra tentativa.
+    const repeated = stopAgent(dir, env, 'agent-w', 'implementer', 'w1', { handback: trailer('implementer', 'pass'), transcript })
+    assert.equal(repeated.log['users-pagination'].attempts, 1)
+    assert.equal(repeated.tasks['users-pagination'].failures.length, 1)
+
+    resumeAgent(transcript, 'agent-w')
+    const fixed = stopAgent(dir, env, 'agent-w', 'implementer', 'w2', { handback: trailer('implementer', 'pass'), transcript })
+    assert.equal(fixed.log['users-pagination'].attempts, 2, 'the resumed report is a new attempt')
+    assert.equal(fixed.log['users-pagination'].status, 'in review')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('an agent of any role that stops with no status stays registered, so its next stop after SendMessage is its report', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-tiers-status-'))
   try {

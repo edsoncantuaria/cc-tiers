@@ -73,6 +73,11 @@ function pathWords(file) {
   return fold(spaced).split(/[^a-z0-9]+/)
 }
 
+/** O caminho sem as palavras ambíguas, para que só elas deixem de contar como palavra de risco; o resto do caminho continua lido. */
+export function withoutAmbiguousWords(file) {
+  return file.replace(/[a-z]+/gi, (run) => (pathWords(run).some((word) => AMBIGUOUS_WORDS.has(word)) ? run.replace(new RegExp([...AMBIGUOUS_WORDS].sort((a, b) => b.length - a.length).join('|'), 'gi'), ' ') : run))
+}
+
 /** 'sure' para `.env` ou palavra sensível sem dúvida, 'ambiguous' só com palavra ambígua, '' sem nenhuma. */
 export function pathSensitivity(file) {
   if (ENV_FILE_RE.test(baseName(file))) return 'sure'

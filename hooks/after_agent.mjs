@@ -12,6 +12,7 @@ async function main(payload) {
     peekFor,
     prepareReport,
     processReport,
+    rememberForeground,
     takePending,
     usageFromToolResponse,
     withSession,
@@ -35,6 +36,7 @@ async function main(payload) {
       const usage = usageFromToolResponse(payload.tool_response, event.role, ctx.routing)
       const key = event.agent_id || event.tool_use_id
       text = processReport(ctx, state, event, usage ? { key, ...usage } : null)
+      rememberForeground(state, event)
     }
     const pending = takePending(state)
     return [pending, text].filter(Boolean).join('\n\n')
